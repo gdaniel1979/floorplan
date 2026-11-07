@@ -65,7 +65,8 @@ export function exportJson() {
   a.href = URL.createObjectURL(blob);
   a.download = `${safeName} - alaprajz - ${date}.json`;
   a.click();
-  URL.revokeObjectURL(a.href);
+  // azonnali visszavonásnál egyes böngészők (Firefox, Safari) megszakítják a letöltést
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 export function importJson(file) {

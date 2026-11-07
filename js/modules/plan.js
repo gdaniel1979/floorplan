@@ -8,7 +8,7 @@ import { pinOpenings } from './objects.js';
 export function getPlan() {
   const level = activeLevel();
   if (!level) return null;
-  const p = level.plan;
+  const p = (level.plan ??= {}); // kézzel szerkesztett / régi importban a szintnek lehet, hogy nincs rajza
   p.nodes ??= [];
   p.walls ??= [];
   p.rooms ??= [];
@@ -54,8 +54,13 @@ export function mergeNodes(plan, keepId, dropId) {
     if (w.a === dropId) w.a = keepId;
     if (w.b === dropId) w.b = keepId;
   }
-  // elfajult (önmagába érő) falak eltávolítása
-  plan.walls = plan.walls.filter(w => w.a !== w.b);
+  // elfajult (önmagába érő) falak eltávolítása, a beléjük ágyazott
+  // nyílászárókkal együtt (ahogy a deleteWall és a wallrepair is teszi)
+  const dead = new Set(plan.walls.filter(w => w.a === w.b).map(w => w.id));
+  if (dead.size) {
+    plan.walls = plan.walls.filter(w => !dead.has(w.id));
+    plan.objects = plan.objects.filter(o => !dead.has(o.wallId));
+  }
   cleanupOrphanNodes(plan);
 }
 

@@ -99,9 +99,11 @@ function runExport(opt) {
       object: ui.selectedObjectId, furniture: ui.selectedFurnitureId,
     },
     layers: { ...ui.layerVisible },
+    measure: ui.measure,
   };
 
   ui.selectedWallId = ui.selectedRoomId = ui.selectedObjectId = ui.selectedFurnitureId = null;
+  ui.measure = null; // a Mérés eszköz vonala segédvonal, nem a rajz része
   for (const key of LAYER_KEYS) ui.layerVisible[key] = opt.layers[key];
   setScaleOverride(scale);
   setViewBox(view);
@@ -111,6 +113,7 @@ function runExport(opt) {
   // minden visszaáll: a felhasználó ott folytatja, ahol volt
   setScaleOverride(null);
   ui.layerVisible = saved.layers;
+  ui.measure = saved.measure;
   ui.selectedWallId = saved.sel.wall;
   ui.selectedRoomId = saved.sel.room;
   ui.selectedObjectId = saved.sel.object;

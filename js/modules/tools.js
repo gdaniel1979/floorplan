@@ -51,9 +51,15 @@ export function initTools() {
   setTool('select');
 }
 
-function onSpaceDown(e) {
+// gépelés / lenyíló lista közben a rajz billentyűi nem élnek (a lenyíló a
+// nyilakat és a Backspace-t magának kezeli)
+function isFormTarget(e) {
   const tag = e.target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable;
+}
+
+function onSpaceDown(e) {
+  if (isFormTarget(e)) return;
   if (e.code === 'Space' && !spaceHeld) {
     spaceHeld = true;
     svg.classList.add('space-pan');
@@ -108,7 +114,7 @@ function tryResumeChain() {
   if (!plan || !level) return;
   const nodeId = lastNodeByLevel.get(level.id);
   if (nodeId && nodeById(plan, nodeId)) {
-    draw = { lastNodeId: nodeId, mouse: null, typed: '' };
+    draw = { lastNodeId: nodeId, levelId: level.id, mouse: null, typed: '' };
   }
 }
 
@@ -322,18 +328,19 @@ function startMeasure(plan, p, shiftKey) {
   showMeasureHover(null);
   scheduleViewRender();
   function move(ev) {
+    if (!ui.measure) return; // húzás közben eszközt váltottak (Esc, V…): a mérés már törölve
     const b = measureSnap(plan, clientToWorld(ev.clientX, ev.clientY), ui.measure.a, ev.shiftKey);
     ui.measure.b = { x: b.x, y: b.y };
     scheduleViewRender();
     showMeasureHover(b);
   }
   function up(ev) {
-    move(ev);
     window.removeEventListener('mousemove', move);
     window.removeEventListener('mouseup', up);
     ui.dragging = false;
+    move(ev);
     // puszta kattintás (húzás nélkül): nincs mit mutatni
-    if (G.dist(ui.measure.a, ui.measure.b) < 0.5) ui.measure = null;
+    if (ui.measure && G.dist(ui.measure.a, ui.measure.b) < 0.5) ui.measure = null;
     scheduleViewRender();
   }
   window.addEventListener('mousemove', move);
@@ -341,10 +348,9 @@ function startMeasure(plan, p, shiftKey) {
 }
 
 function onKey(e) {
-  const tag = e.target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (isFormTarget(e)) return;
 
-  if (ui.tool === 'wall' && draw) {
+  if (ui.tool === 'wall' && liveChain()) {
     if (/^[0-9]$/.test(e.key)) { draw.typed += e.key; refreshFloat(draw.client, wallFloatText()); return; }
     if (e.key === '.' || e.key === ',') {
       if (!draw.typed.includes('.')) { draw.typed += '.'; refreshFloat(draw.client, wallFloatText()); }
@@ -421,6 +427,8 @@ function onKey(e) {
     return;
   }
 
+  // a böngésző/rendszer billentyűparancsai (Ctrl+F, Ctrl+V, Ctrl+R…) ne váltsanak eszközt
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'v' || e.key === 'V') setTool('select');
   if (e.key === 'f' || e.key === 'F') setTool('wall');
   if (e.key === 'r' || e.key === 'R') setTool('room');
@@ -432,7 +440,7 @@ function onKey(e) {
 function placePoint(plan, p) {
   const tol = 12 / getScale();
 
-  if (!draw) {
+  if (!liveChain()) {
     const near = findNodeNear(plan, p, tol);
     const before = snapshot();
     let node = near;
@@ -446,7 +454,7 @@ function placePoint(plan, p) {
       if (onWall) repairWallNetwork(plan);
     }
     checkpoint(before);
-    draw = { lastNodeId: node.id, mouse: p, typed: '' };
+    draw = { lastNodeId: node.id, levelId: activeLevel()?.id, mouse: p, typed: '' };
     notify();
     refreshFloat(draw.client, wallFloatText());
     return;
@@ -621,6 +629,7 @@ function commitSegment(plan, end) {
 }
 
 function commitTyped() {
+  if (!liveChain()) return;
   const plan = getPlan();
   const len = parseFloat(draw.typed);
   if (!(len > 0)) { draw.typed = ''; refreshFloat(draw.client, wallFloatText()); return; }
@@ -636,6 +645,7 @@ function wallFloatText(previewLen = null) {
 }
 
 function updatePreview(e) {
+  if (!liveChain()) return;
   const plan = getPlan();
   const p = clientToWorld(e.clientX, e.clientY);
   draw.mouse = p;
@@ -668,11 +678,24 @@ function updatePreview(e) {
   refreshFloat(draw.client, wallFloatText(end.interior));
 }
 
+// A lánc csak addig él, amíg a kiinduló csomópontja az aktív szinten létezik:
+// visszavonás (Ctrl+Z) vagy szintváltás után a csomópont eltűnhet, és a
+// következő kattintás egy nem létező pontból próbálna falat húzni.
+function liveChain() {
+  if (!draw) return null;
+  const plan = getPlan();
+  if (draw.levelId === activeLevel()?.id && plan && nodeById(plan, draw.lastNodeId)) return draw;
+  draw = null;
+  floatEl.hidden = true;
+  getOverlay().querySelector('#preview')?.remove();
+  return null;
+}
+
 function endChain() {
   if (!draw) return;
   const plan = getPlan();
-  const level = activeLevel();
-  if (level) lastNodeByLevel.set(level.id, draw.lastNodeId);
+  // a lánc saját szintjéhez jegyezzük meg (szintváltás után már egy másik az aktív)
+  if (draw.levelId) lastNodeByLevel.set(draw.levelId, draw.lastNodeId);
   if (plan) { cleanupOrphanNodes(plan); notify(); }
   draw = null;
   floatEl.hidden = true;
