@@ -1,10 +1,10 @@
 // Rajzolás-panel: eszközválasztó gombok + falvastagság.
 
 import { ui } from './uistate.js';
-import { setTool } from './tools.js';
+import { setTool, duplicateSelectedFurniture } from './tools.js';
 import { renderAll } from './render.js';
 import { getPlan, wallById, setWallInteriorLength, setWallThickness } from './plan.js';
-import { notify } from './state.js';
+import { notify, onChange, activeProperty, activeLevel } from './state.js';
 import { snapshot, checkpoint } from './history.js';
 import { CATALOG, catalogGroups, LAYER_LABELS, setFurnitureSize, setFurnitureRotation, clearFurniture, setStairSteps, setStairDir, setStairShape, setStairArmW, setFurnitureColor } from './furniture.js';
 import { setRoomHeight, deleteRoom, centerRoomSeeds } from './rooms.js';
@@ -240,6 +240,7 @@ function initWindowControls() {
 // kattintva) — a becsukás csak a lista megjelenítését érinti, a rétegek
 // láthatóságát nem.
 function buildLayerTree() {
+  initGhostSelect();
   const tree = document.getElementById('layer-tree');
   if (!tree) return;
 
@@ -410,6 +411,8 @@ function initFurnitureControls() {
   });
 
   const colorInput = document.getElementById('furniture-sel-color');
+  document.getElementById('furniture-sel-copy')?.addEventListener('click', duplicateSelectedFurniture);
+
   // a színválasztóban húzva folyamatosan jön az "input": az egész egyetlen
   // visszavonható lépés legyen, ne töltse meg a visszavonási listát
   let colorBefore = null;
@@ -486,4 +489,22 @@ function initFurnitureControls() {
       checkpoint(before);
     });
   }
+}
+
+// Másik szint a háttérben: a választék az aktív ingatlan többi, megrajzolt szintje
+function initGhostSelect() {
+  const sel = document.getElementById('ghost-level');
+  if (!sel) return;
+  let sig = '';
+  const refresh = () => {
+    const levels = (activeProperty()?.levels || []).filter(l => l !== activeLevel() && l.plan?.walls?.length);
+    const now = JSON.stringify([ui.ghostLevelId, levels.map(l => [l.id, l.name])]);
+    if (now === sig) return;
+    sig = now;
+    sel.replaceChildren(new Option('Nincs', ''), ...levels.map(l => new Option(l.name, l.id)));
+    sel.value = levels.some(l => l.id === ui.ghostLevelId) ? ui.ghostLevelId : '';
+    sel.disabled = !levels.length;
+  };
+  sel.addEventListener('change', () => { ui.ghostLevelId = sel.value || null; renderAll(); });
+  onChange(refresh);
 }

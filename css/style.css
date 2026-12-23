@@ -910,6 +910,9 @@ input.rename {
 }
 
 .layer-tree { font-size: 13px; }
+.ghost-row { margin-top: 12px; }
+.pdf-fit { margin: 10px 0 0; font-size: 12.5px; color: var(--danger); }
+#furniture-sel-copy { width: 100%; margin-bottom: 8px; }
 
 .layer-group-head {
   gap: 8px;
@@ -1626,6 +1629,11 @@ input.rename {
    a fill:transparent mégis kattinthatóvá teszi a belsejét kijelöléshez */
 
 .room-fill { fill: transparent; stroke: none; }
+
+/* másik szint a háttérben: igazodási segédlet, nem kattintható */
+.ghost-level { pointer-events: none; }
+.ghost-level path { fill: rgba(124, 58, 237, 0.13); stroke: rgba(124, 58, 237, 0.55); }
+.ghost-level .ghost-arc { fill: none; stroke: rgba(124, 58, 237, 0.2); }
 
 .room-selected {
   fill: none;

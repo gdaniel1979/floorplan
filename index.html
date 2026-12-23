@@ -276,6 +276,7 @@
             <label for="furniture-sel-color">Szín</label>
             <input type="color" id="furniture-sel-color">
           </div>
+          <button id="furniture-sel-copy" class="btn" title="Ctrl+D">Másolat mellé</button>
           <div class="control-row" id="stair-shape-row" hidden>
             <label for="stair-shape">Lépcső alakja</label>
             <select id="stair-shape">
@@ -310,6 +311,10 @@
             <li class="layer fixed">Falak, ajtók, ablakok <span class="badge">mindig látható</span></li>
           </ul>
           <div id="layer-tree" class="layer-tree"></div>
+          <div class="control-row ghost-row">
+            <label for="ghost-level">Másik szint a háttérben</label>
+            <select id="ghost-level"></select>
+          </div>
         </section>
       </div>
 
@@ -349,6 +354,16 @@
         </select>
       </div>
       <div class="control-row">
+        <label for="pdf-scale">Méretarány</label>
+        <select id="pdf-scale">
+          <option value="fit" selected>Lapra igazítva</option>
+          <option value="50">1:50</option>
+          <option value="75">1:75</option>
+          <option value="100">1:100</option>
+          <option value="200">1:200</option>
+        </select>
+      </div>
+      <div class="control-row">
         <label for="pdf-text">Feliratok mérete</label>
         <select id="pdf-text">
           <option value="2">Kicsi (2 mm)</option>
@@ -366,6 +381,7 @@
         <label><input type="checkbox" data-pdf-layer="roomHeight"> Belmagasság</label>
         <label><input type="checkbox" data-pdf-layer="furnitureLabels"> Bútor-feliratok</label>
       </div>
+      <p id="pdf-fit" class="pdf-fit" hidden></p>
       <p class="hint">A nyomtatási ablakban válaszd a „Mentés PDF-ként” célt. A rajz vektoros marad.</p>
       <div class="modal-actions">
         <button id="pdf-cancel" class="btn">Mégse</button>

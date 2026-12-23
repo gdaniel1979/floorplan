@@ -3,7 +3,7 @@
 // helyiség-kijelölés kattintással.
 
 import { getSvg, getOverlay, getScale, clientToWorld, beginPan, el } from './canvas.js';
-import { getPlan, findNodeNear, nodeById, wallById, addNode, addWall, deleteWall, mergeNodes, cleanupOrphanNodes, setWallInteriorLength, wallInteriorLengthOf, endDeductionAt, wallClearances, setWallClearance, round1 } from './plan.js';
+import { getPlan, findNodeNear, nodeById, wallById, addNode, addWall, deleteWall, mergeNodes, cleanupOrphanNodes, setWallInteriorLength, wallInteriorLengthOf, endDeductionAt, wallClearances, setWallClearance, straightRun, hasNeighbours, round1 } from './plan.js';
 import * as G from './geometry.js';
 import { ui } from './uistate.js';
 import { notify, activeLevel, setState } from './state.js';
@@ -13,7 +13,7 @@ import { renderAll, scheduleRender } from './render.js';
 import { measureSnap, showMeasureHover } from './measure.js';
 import { addRoomAt, renameRoom, recolorRoom, deleteRoom, setRoomHeight, centerRoomSeeds } from './rooms.js';
 import { addObject, deleteObject, moveObjectAlongWall, resizeObjectEdge, offsetOnWall, openingClearances, setOpeningClearance, pinOpenings } from './objects.js';
-import { addFurniture, deleteFurniture, moveFurniture, snappedRotationInfo, rotateHandlePoint, wallSnapPosition, furnitureClearances, setFurnitureClearance } from './furniture.js';
+import { addFurniture, duplicateFurniture, deleteFurniture, moveFurniture, snappedRotationInfo, rotateHandlePoint, wallSnapPosition, furnitureClearances, setFurnitureClearance } from './furniture.js';
 import { showToast } from './toast.js';
 import { repairWallNetwork } from './wallrepair.js';
 
@@ -50,6 +50,8 @@ export function initTools() {
   window.addEventListener('keydown', onKey);
   window.addEventListener('keydown', onSpaceDown);
   window.addEventListener('keyup', onSpaceUp);
+  window.addEventListener('keyup', e => { if (e.key.startsWith('Arrow')) endNudge(); });
+  window.addEventListener('blur', endNudge);
 
   setTool('select');
 }
@@ -90,7 +92,7 @@ const HINTS = {
   window: 'Kattints egy egyenes falra az ablak elhelyezéséhez. Utólag a fal mentén húzható, a szélei a szélesség módosításához. V: kijelölés.',
   measure: 'Nyomd le a bal gombot a kezdőpontban, húzd a végpontig, és engedd el: megjelenik a távolság cm-ben. A végek a fal sarkaira és síkjaira tapadnak; Shift: tapadás nélkül. Esc / V: kilépés.',
   furniture: 'Kattints a rajzra a kiválasztott tárgy elhelyezéséhez. Utólag húzható — fal közelében a széle a falsíkra tapad. Shift: 1 cm-es lépték, tapadás nélkül. Nyilakkal is tolható. Méret/forgatás/szín a Kijelölt tárgy panelen. V: kijelölés.',
-  select: 'Kattints falra, helyiségre, nyílászáróra vagy bútorra a kijelöléshez; húzd a fogantyúkat. Bútor fal közelében a falsíkra tapad. Húzás közben Shift: 1 cm-es lépték, tapadás nélkül; kijelölt tárgyat a nyilak is tolnak (Shift: 10 cm). A hossz-/névcímkére kattintva szerkeszthető. Húzás közben Esc: vissza az eredeti helyre. Del: törlés. F: falrajzolás, R: helyiség. Szóköz+húzás (vagy középső gomb): nézet mozgatása bárhonnan.',
+  select: 'Kattints falra, helyiségre, nyílászáróra vagy bútorra a kijelöléshez; húzd a fogantyúkat. Bútor fal közelében a falsíkra tapad. Húzás közben Shift: 1 cm-es lépték, tapadás nélkül. A hossz-/névcímkére kattintva szerkeszthető. Ctrl+húzás: az egy vonalban futó teljes falsor mozog. Nyilak: a kijelölt fal, nyílászáró vagy tárgy léptetése 1 cm-enként (Shift: 10 cm). Ctrl+D: tárgy másolása. Húzás közben Esc: vissza az eredeti helyre. Del: törlés. F: falrajzolás, R: helyiség. Szóköz+húzás (vagy középső gomb): nézet mozgatása bárhonnan.',
 };
 
 export function setTool(tool) {
@@ -131,6 +133,7 @@ function tryResumeChain() {
 
 function onDown(e) {
   closeEditor();
+  endNudge();
   // Egy oldalpanel mezője fókuszban maradna (a kijelölés lent letiltja a
   // fókuszváltást): a Delete és a nyilak a mezőnek szólnának, és a félbehagyott
   // érték a most kijelölt MÁSIK falra íródna. Előbb lezárjuk, a régi kijelöléssel.
@@ -250,7 +253,7 @@ function onDown(e) {
     ui.selectedObjectId = null;
     ui.selectedFurnitureId = null;
     renderAll();
-    startBodyDrag(plan, t.dataset.wall, p);
+    startBodyDrag(plan, t.dataset.wall, p, e.ctrlKey || e.metaKey || e.altKey);
     return;
   }
 
@@ -376,6 +379,7 @@ function onKey(e) {
     if (e.key === 'Escape') cancelDrag();
     return;
   }
+  if (!NUDGE[e.key] && !['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) endNudge();
 
   if (ui.tool === 'wall' && liveChain()) {
     if (/^[0-9]$/.test(e.key)) { draw.typed += e.key; refreshFloat(draw.client, wallFloatText()); return; }
@@ -436,21 +440,15 @@ function onKey(e) {
     ui.selectedFurnitureId = null;
     return;
   }
-  // Nyilakkal a kijelölt tárgy finoman tologatható: 1 cm-enként, Shift-tel
-  // 10 cm-enként. A húzás a 10 cm-es rácshoz igazít, ami elhelyezéshez jó, de
-  // pár centis igazításhoz durva.
-  const NUDGE = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-  if (NUDGE[e.key] && ui.selectedFurnitureId) {
-    const plan = getPlan();
-    const item = plan?.furniture.find(f => f.id === ui.selectedFurnitureId);
-    if (item) {
-      e.preventDefault(); // ne görgessen az oldal
-      const step = e.shiftKey ? GRID_MINOR : 1;
-      const [ux, uy] = NUDGE[e.key];
-      const before = snapshot();
-      moveFurniture(plan, item, item.x + ux * step, item.y + uy * step);
-      checkpoint(before);
-    }
+  if (NUDGE[e.key] && (ui.selectedFurnitureId || ui.selectedObjectId || ui.selectedWallId)) {
+    e.preventDefault(); // ne görgessen az oldal
+    nudgeSelected(NUDGE[e.key], e.shiftKey ? GRID_MINOR : 1, e.ctrlKey || e.metaKey);
+    return;
+  }
+
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
+    e.preventDefault(); // ne a böngésző könyvjelzője nyíljon meg
+    duplicateSelectedFurniture();
     return;
   }
 
@@ -460,6 +458,69 @@ function onKey(e) {
   if (e.key === 'f' || e.key === 'F') setTool('wall');
   if (e.key === 'r' || e.key === 'R') setTool('room');
   if (e.key === 'm' || e.key === 'M') setTool('measure');
+}
+
+// ---------------------------------------------------------------- léptetés nyilakkal
+
+// Finom igazítás: 1 cm-enként, Shifttel 10 cm-enként (a húzás a 10 cm-es
+// rácshoz igazít, ami elhelyezéshez jó, de pár centis igazításhoz durva)
+const NUDGE = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
+// a nyomva tartott nyíl sok lépése egyetlen visszavonható művelet
+let nudgeBefore = null;
+
+function endNudge() {
+  if (!nudgeBefore) return;
+  const before = nudgeBefore;
+  nudgeBefore = null;
+  checkpoint(before);
+}
+
+function nudgeSelected([ux, uy], step, wholeRun) {
+  const plan = getPlan();
+  const item = plan.furniture.find(f => f.id === ui.selectedFurnitureId);
+  const obj = plan.objects.find(o => o.id === ui.selectedObjectId);
+  const w = wallById(plan, ui.selectedWallId);
+  nudgeBefore ??= snapshot();
+
+  if (item) {
+    moveFurniture(plan, item, item.x + ux * step, item.y + uy * step);
+  } else if (obj) {
+    // a nyílászáró csak a fala mentén mozoghat
+    const host = wallById(plan, obj.wallId);
+    const dir = G.unit(nodeById(plan, host.a), nodeById(plan, host.b));
+    const along = ux * dir.x + uy * dir.y;
+    if (Math.abs(along) > 0.5) moveObjectAlongWall(plan, obj, obj.offset + Math.sign(along) * step);
+  } else if (w) {
+    const { walls, nodeIds } = wholeRun ? straightRun(plan, w) : { walls: [w], nodeIds: [w.a, w.b] };
+    let dx = ux * step, dy = uy * step;
+    if (hasNeighbours(plan, walls, nodeIds)) {
+      const n = G.normal(nodeById(plan, w.a), nodeById(plan, w.b));
+      const across = ux * n.x + uy * n.y;
+      if (Math.abs(across) < 0.5) return;
+      dx = n.x * Math.sign(across) * step; dy = n.y * Math.sign(across) * step;
+    }
+    centerRoomSeeds(plan);
+    const restore = pinOpenings(plan, nodeIds);
+    for (const id of nodeIds) {
+      const node = nodeById(plan, id);
+      node.x = round1(node.x + dx); node.y = round1(node.y + dy);
+    }
+    restore();
+    repairWallNetwork(plan);
+    notify();
+  }
+}
+
+export function duplicateSelectedFurniture() {
+  const plan = getPlan();
+  const item = plan?.furniture.find(f => f.id === ui.selectedFurnitureId);
+  if (!item) return;
+  const before = snapshot();
+  const copy = duplicateFurniture(plan, item);
+  checkpoint(before);
+  ui.selectedFurnitureId = copy.id;
+  renderAll();
 }
 
 // ---------------------------------------------------------------- falrajzolás
@@ -762,18 +823,20 @@ function startHandleDrag(plan, kind, wallId, startP) {
   bindDrag(plan, startP);
 }
 
-function startBodyDrag(plan, wallId, startP) {
+function startBodyDrag(plan, wallId, startP, wholeRun) {
   const w = wallById(plan, wallId);
   if (!w) return;
   const a = nodeById(plan, w.a), b = nodeById(plan, w.b);
   centerRoomSeeds(plan);
   const before = snapshot();
   ui.dragging = true;
+  // Ctrl: a T-elágazásoknál feldarabolt, egy vonalban futó falsor egyben mozog
+  const { walls, nodeIds } = wholeRun ? straightRun(plan, w) : { walls: [w], nodeIds: [w.a, w.b] };
+  ui.dragRunIds = walls.map(x => x.id);
   // Más falhoz kapcsolódó fal csak ÖNMAGÁRA MERŐLEGESEN tolható: hosszirányban
   // elcsúszva a rá merőleges szomszédok megferdülnének.
-  const joined = plan.walls.some(o => o !== w && [o.a, o.b].some(id => id === w.a || id === w.b));
-  drag = { kind: 'body', w, normal: joined ? G.normal(a, b) : null, orig: { ax: a.x, ay: a.y, bx: b.x, by: b.y }, start: startP, before,
-           pins: pinOpenings(plan, [w.a, w.b]) };
+  drag = { kind: 'body', normal: hasNeighbours(plan, walls, nodeIds) ? G.normal(a, b) : null, start: startP, before,
+           nodes: nodeIds.map(id => nodeById(plan, id)).map(n => ({ n, x: n.x, y: n.y })), pins: pinOpenings(plan, nodeIds) };
   bindDrag(plan, startP);
 }
 
@@ -851,6 +914,7 @@ function cancelDrag() {
   unbind();
   drag = null;
   ui.dragging = false;
+  ui.dragRunIds = [];
   setState(before);
 }
 
@@ -914,9 +978,7 @@ function applyDrag(plan, p, shiftKey) {
     } else {
       dx = Math.round(mx / step) * step; dy = Math.round(my / step) * step;
     }
-    const a = nodeById(plan, drag.w.a), b = nodeById(plan, drag.w.b);
-    a.x = round1(drag.orig.ax + dx); a.y = round1(drag.orig.ay + dy);
-    b.x = round1(drag.orig.bx + dx); b.y = round1(drag.orig.by + dy);
+    for (const { n, x, y } of drag.nodes) { n.x = round1(x + dx); n.y = round1(y + dy); }
     drag.pins();
     notify();
   } else if (drag.kind === 'mid') {
@@ -979,6 +1041,7 @@ function applyDrag(plan, p, shiftKey) {
 function finishDrag(plan, moved) {
   const done = drag;
   drag = null;
+  ui.dragRunIds = [];
   ui.dragging = false; // a húzás alatt gyorsítótárazott helyiség-alakok most frissülnek
   if (!moved) { renderAll(); return; }
   if (done.kind === 'node' && done.mergeInto) mergeNodes(plan, done.mergeInto, done.nodeId);

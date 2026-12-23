@@ -507,3 +507,28 @@ export function throughPartner(plan, nodeId, wallId) {
   return null;
 }
 
+// A falon át egyenesen végigfutó falsor (T-elágazásoknál több fal-darab):
+// a darabok és a csomópontok sorrendben, egyik végétől a másikig
+export function straightRun(plan, w) {
+  const walls = [w], nodeIds = [w.a, w.b], seen = new Set([w.id]);
+  const walk = (nodeId, addWall, addNodeId) => {
+    let cur = w, partner;
+    while ((partner = throughPartner(plan, nodeId, cur.id)) && !seen.has(partner.id)) {
+      seen.add(partner.id);
+      nodeId = partner.a === nodeId ? partner.b : partner.a;
+      addWall(partner);
+      addNodeId(nodeId);
+      cur = partner;
+    }
+  };
+  walk(w.a, x => walls.unshift(x), id => nodeIds.unshift(id));
+  walk(w.b, x => walls.push(x), id => nodeIds.push(id));
+  return { walls, nodeIds };
+}
+
+// Csatlakozik-e más fal a megadott falakhoz (a csomópontjaikon át)? Az ilyen fal
+// csak önmagára merőlegesen tolható, különben a szomszédai megferdülnének.
+export function hasNeighbours(plan, walls, nodeIds) {
+  const own = new Set(walls), ids = new Set(nodeIds);
+  return plan.walls.some(o => !own.has(o) && (ids.has(o.a) || ids.has(o.b)));
+}

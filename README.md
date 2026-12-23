@@ -16,6 +16,8 @@ függőség van, az is a repóba másolva (`vendor/`): a three.js a 3D nézethez
   Kijelölt falnál a két oldalán lévő szabad távolság is megjelenik, és átírható.
   Más falhoz kapcsolódó fal csak önmagára merőlegesen tolható, így a szomszédai nem
   ferdülnek meg. Húzás közben Shift: 1 cm-es lépték, Esc: vissza az eredeti helyre.
+  Ctrl+húzás: a T-elágazásoknál feldarabolt, egy vonalban futó falsor egyben mozog.
+  A nyilak a kijelölt falat, nyílászárót vagy tárgyat 1 cm-enként léptetik (Shift: 10 cm).
 - **Mérés** (M): lenyomott bal gombbal húzott egyenes, elengedéskor a hossza cm-ben.
   A végpontok a falak valódi sarkaira és síkjaira tapadnak (így egy falszakasz
   belmérete pontosan lemérhető), közel vízszintes/függőleges húzásnál egyenesít;
@@ -32,6 +34,11 @@ függőség van, az is a repóba másolva (`vendor/`): a three.js a 3D nézethez
   és átírható a legközelebbi falig mért távolság.
 - **Külső méretláncok**: az épület sziluettjéhez igazodó, szakaszonkénti és
   teljes-hosszú méretvonalak.
+- **Tárgy másolása**: Ctrl+D vagy a Kijelölt tárgy panel gombja; ismételve egyenes sort ad.
+- **Szétrendezett feliratok**: az egymásra csúszó számok, nevek helyet keresnek maguknak;
+  ami adott nagyításnál nem fér el olvashatóan, az nagyításkor jelenik meg.
+- **Másik szint a háttérben**: a Rétegek fülön választott szint falai halványan látszanak.
+- **Méretarányos PDF** (1:50 – 1:200): címmel, dátummal és léptékvonalzóval.
 - **Helyiségek fül**: helyiségenkénti fal-felület a nyílászárók területével csökkentve.
   Innen törölhető az a helyiség is, amelyik fal törlése után a rajzon már nem látszik.
 - **Rétegek**: a méretezés, feliratok, bútor-kategóriák, épületelemek és segédelemek
@@ -105,6 +112,7 @@ Megjelenítés és kezelőfelület:
 - `js/modules/toolbar.js` – bal oldali eszköz-panel + bútor-paletta
 - `js/modules/sidebar.js` – Ingatlan-navigátor (fa-nézet)
 - `js/modules/rightpanel.js` – jobb oldali sáv (fülek, átméretezés, becsukás)
+- `js/modules/labels.js` – a rajz feliratainak átfedésmentes elrendezése
 - `js/modules/layers.js` – réteg-fa
 - `js/modules/viewfit.js` – rajz igazítása a vászonhoz (gombbal, betöltéskor, szintváltáskor)
 - `js/modules/historybar.js` – visszavonás/ismétlés gombok + billentyűk

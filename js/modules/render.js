@@ -4,7 +4,7 @@
 // (rajz + oldalpanelek), nézetváltáskor képkockánként legfeljebb egyszer csak a rajz.
 
 import { el, getContent, getOverlay, getScale, setGridVisible, setOriginVisible } from './canvas.js';
-import { getPlan, nodeById, wallById, wallLengthOf, wallInteriorLengthOf, endDeductionAt, throughPartner, wallClearances } from './plan.js';
+import { getPlan, nodeById, wallById, wallLengthOf, wallInteriorLengthOf, endDeductionAt, straightRun, wallClearances, wallFingerprint } from './plan.js';
 import * as G from './geometry.js';
 import { ui } from './uistate.js';
 import { getRoomTrace, isPointInTrace, polygonToPathD } from './rooms.js';
@@ -14,6 +14,8 @@ import { rotatedPoint, rotateHandlePoint, isStair, stairShape, stairArmW, furnit
 import { furnitureSymbolParts, hasSymbol, hidesBody } from './symbols.js';
 import { computeRoomSurfaces } from './surfaces.js';
 import { renderMeasure } from './measure.js';
+import { createLabelLayout, boxAt, textWidth, shiftNode } from './labels.js';
+import { activeProperty } from './state.js';
 
 export function renderAll() {
   pruneSelection();
@@ -69,6 +71,19 @@ function renderDrawing() {
   if (!plan) return null;
   const s = drawnScale = getScale();
 
+  const ghost = ghostLevelShape(s);
+  if (ghost) content.appendChild(ghost);
+
+  const layout = createLabelLayout(s);
+  for (const w of plan.walls) {
+    const a = nodeById(plan, w.a), b = nodeById(plan, w.b);
+    // ferde falnál a befoglaló téglalap semmitmondóan nagy lenne
+    if (!a || !b || w.bulge || Math.min(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) > 1) continue;
+    const h = w.thickness / 2;
+    layout.wall({ x0: Math.min(a.x, b.x) - h, y0: Math.min(a.y, b.y) - h, x1: Math.max(a.x, b.x) + h, y1: Math.max(a.y, b.y) + h });
+  }
+  const openingTags = []; // a méretláncok és a helyiségnevek után kapnak helyet
+
   // helyiség-körvonalak legalul (nincs szín-kitöltés a rajzon — a szín csak
   // adatként/jegyzetként tárolódik), hogy a falak mindig felettük maradjanak
   const roomTraces = new Map(); // roomId -> nyomvonal, hogy a címke-rajzolásnál ne kelljen újraszámolni
@@ -121,7 +136,7 @@ function renderDrawing() {
     const geo = objectGeometry(plan, obj);
     if (!geo) continue;
     content.appendChild(objectSymbol(obj, geo, s));
-    if (ui.layerVisible.openingSizes) overlay.appendChild(openingSizeLabel(plan, obj, geo, s));
+    if (ui.layerVisible.openingSizes) openingTags.push([obj, geo]);
     if (obj.id === ui.selectedObjectId) {
       overlay.appendChild(el('line', {
         x1: geo.p1.x, y1: geo.p1.y, x2: geo.p2.x, y2: geo.p2.y,
@@ -134,7 +149,7 @@ function renderDrawing() {
       // távolság a fal két sarkától a nyílás széléig — húzás közben is frissül,
       // és a számra kattintva pontos érték írható be
       const oc = openingCornerDims(plan, obj, geo, s);
-      if (oc) overlay.appendChild(oc);
+      if (oc) appendHelper(overlay, oc, layout);
     }
   }
 
@@ -143,6 +158,10 @@ function renderDrawing() {
   for (const item of plan.furniture) {
     if (!ui.layerVisible[item.category]) continue;
     content.appendChild(furnitureSymbol(item, s));
+    if (isStair(item) && ui.layerVisible.furnitureLabels) {
+      const c = stairLayout(item, stairShape(item)).labelAt, p = rotatedPoint(item, c.x, c.y);
+      layout.block(boxAt(p.x, p.y, textWidth('FEL 10 db', 10 / s, 0.6), 10 / s, item.rotation));
+    }
     if (item.id === ui.selectedFurnitureId) {
       overlay.appendChild(el('rect', {
         x: item.x - item.w / 2, y: item.y - item.h / 2, width: item.w, height: item.h,
@@ -159,12 +178,20 @@ function renderDrawing() {
         cx: hp.x, cy: hp.y, r: 6 / s, class: 'furniture-rotate-handle',
         'data-furniture': item.id, 'data-handle': 'furnitureRotate', 'stroke-width': 1.5 / s,
       }));
-      overlay.appendChild(furnitureClearanceDims(plan, item, s));
+      appendHelper(overlay, furnitureClearanceDims(plan, item, s), layout);
     }
   }
 
   // kijelölt fal kiemelése + fogantyúk
   const sel = plan.walls.find(w => w.id === ui.selectedWallId);
+  // egyben húzott falsor: a többi szakasza is kiemelve
+  for (const id of ui.dragRunIds) {
+    const w = wallById(plan, id);
+    if (!w || w === sel) continue;
+    overlay.appendChild(el('path', {
+      d: G.wallPathD(nodeById(plan, w.a), nodeById(plan, w.b), 0), class: 'wall-selected', 'stroke-width': w.thickness,
+    }));
+  }
   if (sel) {
     const a = nodeById(plan, sel.a), b = nodeById(plan, sel.b);
     if (a && b) {
@@ -194,7 +221,7 @@ function renderDrawing() {
       // szabad távolság a két oldalán lévő szomszédos falig — húzás közben is
       // frissül, így látszik, mekkorák lesznek a szomszédos helyiségek
       const clear = clearanceLabels(plan, sel, s);
-      if (clear) overlay.appendChild(clear);
+      if (clear) appendHelper(overlay, clear, layout);
     }
   }
 
@@ -204,7 +231,21 @@ function renderDrawing() {
   // el (különben minden szakasz saját, apró hossz-számot írna ki egymás alá)
   const chains = getDimensionChains(plan);
   if (ui.layerVisible.dimChains) {
-    for (const chain of chains) renderDimensionChain(overlay, chain, s);
+    for (const chain of chains) renderDimensionChain(overlay, chain, s, layout);
+  }
+
+  // helyiség-címke-blokk: név / terület / belmagasság, soronként külön réteg.
+  // A legnagyobb felirat, ezért a mozgékonyabb méretszámok előtt kap helyet.
+  const roomLabels = [];
+  for (const room of plan.rooms) {
+    const trace = roomTraces.get(room.id);
+    const label = trace && placeRoomLabel(room, trace, s, layout);
+    if (label) roomLabels.push(label);
+  }
+
+  for (const [obj, geo] of openingTags) {
+    const tag = openingSizeLabel(plan, obj, geo, s, layout);
+    if (tag) overlay.appendChild(tag);
   }
 
   if (ui.layerVisible.wallLengths) {
@@ -214,23 +255,72 @@ function renderDrawing() {
         const w = run.walls[0];
         const a = nodeById(plan, w.a), b = nodeById(plan, w.b);
         if (!a || !b) continue;
-        overlay.appendChild(lengthLabel(plan, w, a, b, s));
+        appendLengthLabel(overlay, lengthLabel(plan, w, a, b, s), a, b, w, s, layout);
       } else {
-        overlay.appendChild(wallRunLengthLabel(plan, run, s));
+        appendLengthLabel(overlay, wallRunLengthLabel(plan, run, s),
+          nodeById(plan, run.startId), nodeById(plan, run.endId), run.walls[0], s, layout);
       }
     }
   }
 
-  // helyiség-címke-blokk: név / terület / belmagasság, soronként külön réteg
-  for (const room of plan.rooms) {
-    const trace = roomTraces.get(room.id);
-    if (!trace) continue;
-    const label = roomLabel(room, trace, s);
-    if (label) overlay.appendChild(label);
-  }
+  overlay.append(...roomLabels); // legfelül, hogy mindig kattinthatók legyenek
 
   renderMeasure(overlay, s); // a Mérés eszköz vonala mindennek a tetején
   return plan;
+}
+
+// kijelöléskor megjelenő segédméret: a helye kötött, a többi felirat tér ki előle
+function appendHelper(overlay, g, layout) {
+  overlay.appendChild(g);
+  for (const t of g.querySelectorAll('text')) {
+    const size = +t.getAttribute('font-size');
+    const deg = parseFloat((t.getAttribute('transform') || '').split('(')[1]) || 0;
+    layout.block(boxAt(+t.getAttribute('x'), +t.getAttribute('y'), textWidth(t.textContent, size), size, deg));
+  }
+}
+
+// falhossz-címke: a fal közepén, vagy a fal mentén / a túloldalán, ahol elfér
+function appendLengthLabel(overlay, t, a, b, w, s, layout) {
+  const size = +t.getAttribute('font-size');
+  const x = +t.getAttribute('x'), y = +t.getAttribute('y');
+  const deg = parseFloat(t.getAttribute('transform').split('(')[1]);
+  const tw = textWidth(t.textContent, size, 0.6);
+  const n = G.normal(a, b), dir = G.unit(a, b), len = G.dist(a, b);
+  const across = w.thickness + 20 / s; // a -n oldalról a +n oldalra
+  const spots = [];
+  for (const side of w.bulge ? [0] : [0, 1]) {
+    for (const f of w.bulge ? [0] : [0, 0.12, -0.12, 0.24, -0.24, 0.36, -0.36]) {
+      const dx = dir.x * len * f + n.x * across * side, dy = dir.y * len * f + n.y * across * side;
+      spots.push({ dx, dy, box: boxAt(x + dx, y + dy, tw, size, deg) });
+    }
+  }
+  const spot = layout.pick(spots, { hide: w.id !== ui.selectedWallId });
+  if (!spot) return;
+  shiftNode(t, spot.dx, spot.dy);
+  overlay.appendChild(t);
+}
+
+// --- másik szint halványan a háttérben (Rétegek panel) ---
+// Csak a falai és a nyílásai látszanak, igazodási segédletnek; nem kattintható.
+let ghostCache = { key: null, d: null };
+
+function ghostLevelShape(s) {
+  if (!ui.ghostLevelId || ui.ghostLevelId === activeProperty()?.levels.find(l => l.plan === getPlan())?.id) return null;
+  const level = activeProperty()?.levels.find(l => l.id === ui.ghostLevelId);
+  const plan = level?.plan;
+  if (!plan?.walls?.length || !plan.nodes) return null;
+
+  const objects = plan.objects || [];
+  const key = `${level.id}|${wallFingerprint(plan)}|${JSON.stringify(objects.map(o => [o.wallId, o.offset, o.width]))}`;
+  if (ghostCache.key !== key) ghostCache = { key, d: wallShapePathD({ ...plan, objects }) };
+
+  const g = el('g', { class: 'ghost-level' });
+  if (ghostCache.d) g.appendChild(el('path', { d: ghostCache.d, 'fill-rule': 'evenodd', 'stroke-width': 1 / s }));
+  for (const w of plan.walls) {
+    const a = nodeById(plan, w.a), b = nodeById(plan, w.b);
+    if (w.bulge && a && b) g.appendChild(el('path', { d: G.wallPathD(a, b, w.bulge), class: 'ghost-arc', 'stroke-width': w.thickness }));
+  }
+  return g;
 }
 
 // helyiségenkénti belmagasság + fal-felület panel — a fókuszban lévő
@@ -966,31 +1056,9 @@ function buildInteriorWallRuns(plan) {
   const runs = [];
   for (const w of plan.walls) {
     if (visited.has(w.id)) continue;
-    visited.add(w.id);
-    const walls = [w];
-    let nodeIds = [w.a, w.b];
-
-    let curNode = w.a, curWall = w;
-    while (true) {
-      const partner = throughPartner(plan, curNode, curWall.id);
-      if (!partner || visited.has(partner.id)) break;
-      visited.add(partner.id);
-      curNode = partner.a === curNode ? partner.b : partner.a;
-      nodeIds.unshift(curNode);
-      walls.unshift(partner);
-      curWall = partner;
-    }
-    curNode = w.b; curWall = w;
-    while (true) {
-      const partner = throughPartner(plan, curNode, curWall.id);
-      if (!partner || visited.has(partner.id)) break;
-      visited.add(partner.id);
-      curNode = partner.a === curNode ? partner.b : partner.a;
-      nodeIds.push(curNode);
-      walls.push(partner);
-      curWall = partner;
-    }
-    runs.push({ walls, startId: nodeIds[0], endId: nodeIds[nodeIds.length - 1] });
+    const run = straightRun(plan, w);
+    for (const x of run.walls) visited.add(x.id);
+    runs.push({ walls: run.walls, startId: run.nodeIds[0], endId: run.nodeIds.at(-1) });
   }
   return runs;
 }
@@ -1069,7 +1137,7 @@ const DIM_OFF_2 = 85; // cm – a teljes-hosszt mutató (külső) méretvonal t�
 const DIM_EXT = 8;    // cm – a kivezető vonal ennyivel nyúlik túl a méretvonalon
 const DIM_TICK = 5;   // cm – a pipuk mérete
 
-function renderDimensionChain(overlay, chain, s) {
+function renderDimensionChain(overlay, chain, s, layout) {
   const hasMultiple = chain.points.length > 2;
   const farOffset = hasMultiple ? DIM_OFF_2 : DIM_OFF_1;
 
@@ -1081,13 +1149,13 @@ function renderDimensionChain(overlay, chain, s) {
     }));
   }
 
-  renderDimLine(overlay, chain, DIM_OFF_1, chain.points, s, false);
+  renderDimLine(overlay, chain, DIM_OFF_1, chain.points, s, false, layout);
   if (hasMultiple) {
-    renderDimLine(overlay, chain, DIM_OFF_2, [chain.points[0], chain.points[chain.points.length - 1]], s, true);
+    renderDimLine(overlay, chain, DIM_OFF_2, [chain.points[0], chain.points[chain.points.length - 1]], s, true, layout);
   }
 }
 
-function renderDimLine(overlay, chain, offset, points, s, isTotal) {
+function renderDimLine(overlay, chain, offset, points, s, isTotal, layout) {
   const off = p => ({ x: p.x + chain.normal.x * offset, y: p.y + chain.normal.y * offset });
   const p0 = off(points[0]), pN = off(points[points.length - 1]);
 
@@ -1124,44 +1192,111 @@ function renderDimLine(overlay, chain, offset, points, s, isTotal) {
     });
     // a mintarajzokhoz igazodva a méretlánc méterben, tizedesvesszővel
     t.textContent = formatMeters(segLen);
+
+    // rövid szakaszok számai egymásra csúsznának: ilyenkor a vonal mellé lépnek
+    const size = (isTotal ? 11 : 10) / s, n = chain.normal, d = chain.dir, seg = G.dist(a, b);
+    const spots = [[0, 0], [0, 1], [0, -1], [0.3, 0], [-0.3, 0], [0, 2]].map(([along, out]) => {
+      const dx = d.x * seg * along + n.x * out * 10 / s, dy = d.y * seg * along + n.y * out * 10 / s;
+      return { dx, dy, box: boxAt(mid.x + dx, mid.y + dy, textWidth(t.textContent, size), size, deg) };
+    });
+    const spot = layout.pick(spots);
+    shiftNode(t, spot.dx, spot.dy);
     overlay.appendChild(t);
+  }
+  // a méretvonalra magára se kerüljön más felirat
+  const pad = 1 / s;
+  if (Math.min(Math.abs(p0.x - pN.x), Math.abs(p0.y - pN.y)) < 1) {
+    layout.block({ x0: Math.min(p0.x, pN.x) - pad, y0: Math.min(p0.y, pN.y) - pad, x1: Math.max(p0.x, pN.x) + pad, y1: Math.max(p0.y, pN.y) + pad });
   }
 }
 
 // helyiség-címke-blokk az építészeti tervrajzok mintájára: NÉV / terület /
-// B.m., egymás alá tördelve, a súlypontra függőlegesen is középre igazítva.
-// A sorok külön-külön kapcsolhatók a Rétegek panelen; a blokk magassága a
-// ténylegesen megjelenő sorokhoz igazodik, hogy sose csússzon el a középről.
-function roomLabel(room, trace, s) {
+// B.m., egymás alá tördelve. A sorok külön-külön kapcsolhatók a Rétegek panelen.
+// Alaphelyzetben a súlypontra kerül; ha ott nem fér el, a helyiségen belül
+// keres helyet, kis helyiségnél pedig előbb a belmagasságot hagyja el, aztán
+// kisebb betűvel, végül csak a névvel próbálkozik (nagyításkor minden visszajön).
+function placeRoomLabel(room, trace, s, layout) {
   const lines = [];
   if (ui.layerVisible.roomName) {
-    lines.push({ text: room.name, cls: 'room-name', size: 13 });
+    lines.push({ text: room.name, cls: 'room-name', size: 13, factor: 0.76 });
   }
   if (ui.layerVisible.roomArea) {
-    lines.push({ text: `${trace.areaM2.toFixed(2).replace('.', ',')} m²`, cls: 'room-area', size: 11 });
+    lines.push({ text: `${trace.areaM2.toFixed(2).replace('.', ',')} m²`, cls: 'room-area', size: 11, factor: 0.58 });
   }
   if (ui.layerVisible.roomHeight && room.height > 0) {
-    lines.push({ text: `B.m.: ${formatMeters(room.height)} m`, cls: 'room-height', size: 10 });
+    lines.push({ text: `B.m.: ${formatMeters(room.height)} m`, cls: 'room-height', size: 10, factor: 0.56 });
   }
   if (!lines.length) return null;
 
-  const g = el('g', { class: 'room-label' });
-  const gap = 4 / s; // cm – sorköz a betűméreten felül
-  const heights = lines.map(l => l.size / s);
-  const total = heights.reduce((sum, h) => sum + h, 0) + gap * (lines.length - 1);
+  const short = lines.filter(l => l.cls !== 'room-height');
+  const variants = [[lines, 1]];
+  if (short.length && short.length < lines.length) variants.push([short, 1]);
+  const base = short.length ? short : lines;
+  variants.push([base, 0.85], [base, 0.7]);
+  if (base.length > 1) variants.push([base.slice(0, 1), 0.7]);
 
-  let y = trace.centroid.y - total / 2;
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    y += heights[i] / 2;
+  const spots = roomSpots(trace);
+  for (const [set, k] of variants) {
+    const { w, h } = roomLabelSize(set, k, s);
+    for (const p of spots) {
+      const box = boxAt(p.x, p.y, w, h);
+      if (!layout.isFree(box) || !boxInTrace(trace, box)) continue;
+      layout.block(box);
+      return roomLabel(room, set, k, p, s);
+    }
+  }
+  // sehol nem fér be: legalább a név látsszon, ahol a legkevésbé zavar
+  const [set, k] = variants.at(-1);
+  const { w, h } = roomLabelSize(set, k, s);
+  const best = layout.pick(spots.map(p => ({ p, box: boxAt(p.x, p.y, w, h) })));
+  return roomLabel(room, set, k, best.p, s);
+}
+
+const ROOM_LINE_GAP = 4; // px – sorköz a betűméreten felül
+
+function roomLabelSize(lines, k, s) {
+  return {
+    w: Math.max(...lines.map(l => textWidth(l.text, l.size * k / s, l.factor))),
+    h: (lines.reduce((sum, l) => sum + l.size * k, 0) + ROOM_LINE_GAP * (lines.length - 1)) / s,
+  };
+}
+
+// a súlypont, majd a helyiségen belüli rácspontok a súlyponttól távolodva
+function roomSpots(trace) {
+  if (trace.spots) return trace.spots; // a nyomvonal gyorsítótárazott, vele együtt ez is
+  const c = trace.centroid, xs = trace.poly.map(p => p.x), ys = trace.poly.map(p => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const N = 12, spots = [];
+  for (let i = 1; i < N; i++) {
+    for (let j = 1; j < N; j++) {
+      const p = { x: x0 + (x1 - x0) * i / N, y: y0 + (y1 - y0) * j / N };
+      if (pointInPolygon(trace.poly, p)) spots.push(p);
+    }
+  }
+  spots.sort((p, q) => G.dist(p, c) - G.dist(q, c));
+  return (trace.spots = [c, ...spots]);
+}
+
+function boxInTrace(trace, b) {
+  const mx = (b.x0 + b.x1) / 2, my = (b.y0 + b.y1) / 2;
+  return [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [mx, b.y0], [mx, b.y1], [b.x0, my], [b.x1, my]]
+    .every(([x, y]) => pointInPolygon(trace.poly, { x, y }));
+}
+
+function roomLabel(room, lines, k, center, s) {
+  const g = el('g', { class: 'room-label' });
+  let y = center.y - roomLabelSize(lines, k, s).h / 2;
+  for (const l of lines) {
+    const size = l.size * k / s;
+    y += size / 2;
     const t = el('text', {
-      x: trace.centroid.x, y,
+      x: center.x, y,
       class: `room-text ${l.cls}`, 'data-room': room.id, 'stroke-width': 3 / s,
-      'font-size': heights[i], 'text-anchor': 'middle', 'dominant-baseline': 'middle',
+      'font-size': size, 'text-anchor': 'middle', 'dominant-baseline': 'middle',
     });
     t.textContent = l.text;
     g.appendChild(t);
-    y += heights[i] / 2 + gap;
+    y += size / 2 + ROOM_LINE_GAP / s;
   }
   return g;
 }
@@ -1382,7 +1517,7 @@ function openingTagSide(plan, obj, geo) {
 // a nyílászáró szélesség/magasság jelölése törtvonalas alakban, a falra
 // fektetve, a fal egyik síkján kívül — a mintarajzokon látható módon:
 // felül a szélesség cm-ben, alatta vízszintes vonallal a magasság m-ben
-function openingSizeLabel(plan, obj, geo, s) {
+function openingSizeLabel(plan, obj, geo, s, layout) {
   const n = geo.normal;
   const half = geo.wall.thickness / 2;
   const side = openingTagSide(plan, obj, geo);
@@ -1417,5 +1552,21 @@ function openingSizeLabel(plan, obj, geo, s) {
   bottom.textContent = formatMeters(objectHeight(obj));
 
   g.append(top, rule, bottom);
+
+  // foglalt helynél kijjebb, a fal mentén arrébb, végül a fal túloldalán
+  const w = Math.max(bar, textWidth(bottom.textContent, size)), h = size * 2.3;
+  const spots = [];
+  for (const flip of [0, 1]) {
+    for (const out of [0, 12, 24]) {
+      for (const along of [0, 0.35, -0.35]) {
+        const d = (flip ? -2 * off - out / s : out / s) * side;
+        const dx = n.x * d + geo.dir.x * obj.width * along, dy = n.y * d + geo.dir.y * obj.width * along;
+        spots.push({ dx, dy, box: boxAt(cx + dx, cy + dy, w, h, deg) });
+      }
+    }
+  }
+  const spot = layout.pick(spots, { hide: obj.id !== ui.selectedObjectId });
+  if (!spot) return null;
+  shiftNode(g, spot.dx, spot.dy);
   return g;
 }

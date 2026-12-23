@@ -70,9 +70,10 @@ async function renderLevels(prop, levels) {
   const saved = {
     levelId: state.active.levelId, view: getViewBox(), layers: { ...ui.layerVisible },
     sel: [ui.selectedWallId, ui.selectedRoomId, ui.selectedObjectId, ui.selectedFurnitureId],
-    measure: ui.measure,
+    measure: ui.measure, ghost: ui.ghostLevelId,
   };
   ui.selectedWallId = ui.selectedRoomId = ui.selectedObjectId = ui.selectedFurnitureId = null;
+  ui.ghostLevelId = null;
   ui.measure = null; // a Mérés eszköz vonala segédvonal, nem a rajz része
   const out = [];
   try {
@@ -93,6 +94,7 @@ async function renderLevels(prop, levels) {
     setScaleOverride(null);
     ui.layerVisible = saved.layers;
     ui.measure = saved.measure;
+    ui.ghostLevelId = saved.ghost;
     [ui.selectedWallId, ui.selectedRoomId, ui.selectedObjectId, ui.selectedFurnitureId] = saved.sel;
     setActiveLevel(prop.id, saved.levelId);
     setViewBox(saved.view);

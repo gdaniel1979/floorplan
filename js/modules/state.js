@@ -119,10 +119,10 @@ export function duplicateLevel(propertyId, levelId) {
   for (let n = 2; names.has(name); n++) name = `${base} ${n}`;
 
   const level = { ...structuredClone(p.levels[i]), id: newId(), name };
-  const plan = level.plan;
+  const plan = level.plan = { ...emptyPlan(), ...level.plan }; // régi importban hiányozhat egy-egy lista
   const ids = new Map();
   for (const list of [plan.nodes, plan.walls, plan.objects, plan.rooms, plan.furniture]) {
-    for (const item of list || []) {
+    for (const item of list) {
       const id = newId();
       ids.set(item.id, id);
       item.id = id;

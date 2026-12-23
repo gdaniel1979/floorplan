@@ -34,5 +34,7 @@ export const ui = {
     roomName: true, roomArea: true, roomHeight: true, furnitureLabels: true,
     grid: true, origin: true,
   },
+  ghostLevelId: null,    // melyik másik szint falai látsszanak halványan a rajz mögött
+  dragRunIds: [],        // egyben húzott falsor darabjai (kiemeléshez)
   dragging: false,       // aktív húzás alatt (ilyenkor a helyiség-nyomvonalak gyorsítótárból jönnek)
 };

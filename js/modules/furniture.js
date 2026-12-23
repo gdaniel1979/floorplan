@@ -132,6 +132,16 @@ export function addFurniture(plan, category, type, p) {
   return item;
 }
 
+// másolat közvetlenül a tárgy mellé, a saját szélessége irányában — ismételve
+// egyenes sort ad (székek, szekrények)
+export function duplicateFurniture(plan, item) {
+  const p = rotatedPoint(item, item.w, 0);
+  const copy = { ...structuredClone(item), id: newId(), x: round1(p.x), y: round1(p.y) };
+  plan.furniture.push(copy);
+  notify();
+  return copy;
+}
+
 export function setStairSteps(plan, item, steps) {
   if (!isStair(item)) return;
   const n = Math.round(steps);
