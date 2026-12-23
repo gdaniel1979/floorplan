@@ -56,7 +56,7 @@ function rasterizeBox(blocked, cols, rows, minX, minY, cell, p1, p2, half) {
 
 // az ívet a böngésző saját SVG-path-geometriájával mintavételezzük — ez elkerüli
 // az ívközéppont/irány-előjel külön levezetését, és pontosan a látott rajzot követi
-function arcPolyline(a, b, bulge, cell) {
+export function arcPolyline(a, b, bulge, cell) {
   const path = document.createElementNS(SVG_NS, 'path');
   path.setAttribute('d', G.wallPathD(a, b, bulge));
   const len = path.getTotalLength();
@@ -107,7 +107,7 @@ export function blockNodeCorners(blocked, cols, rows, minX, minY, cell, plan) {
 
     const arms = walls.map(w => {
       const other = nodeById(plan, w.a === n.id ? w.b : w.a);
-      return { dir: G.unit(n, other), half: w.thickness / 2 };
+      return { dir: directionFrom(w, n, other), half: w.thickness / 2 };
     });
 
     for (let i = 0; i < arms.length; i++) {
@@ -117,6 +117,16 @@ export function blockNodeCorners(blocked, cols, rows, minX, minY, cell, plan) {
       }
     }
   }
+}
+
+// merre indul a fal az `n` csomópontból: egyenesnél a másik vége felé, ívnél az
+// ív ÉRINTŐJE irányába (a húr iránya mellé rajzolná a sarok-kitöltést)
+function directionFrom(w, n, other) {
+  const d = G.unit(n, other);
+  if (!w.bulge) return d;
+  const t = 2 * Math.atan(w.bulge) * (w.a === n.id ? 1 : -1);
+  const cos = Math.cos(t), sin = Math.sin(t);
+  return { x: d.x * cos - d.y * sin, y: d.x * sin + d.y * cos };
 }
 
 // A két fal által bezárt sarok kitöltendő négyszöge: a csomóponttól a két fal
@@ -190,9 +200,9 @@ const NBR = [
   { dx: -1, dy: 0 }, { dx: -1, dy: -1 }, { dx: 0, dy: -1 }, { dx: 1, dy: -1 },
 ];
 
-// a `filled` rács kitöltött területének határa, a (startX,startY) pontból indulva,
-// a `backDir` kezdő (garantáltan HÁTTÉR, nem kitöltött) iránnyal
-export function traceContour(filled, cols, rows, startX, startY, backDir) {
+// a rács `val` értékű területének határa, a (startX,startY) pontból indulva,
+// a `backDir` kezdő (garantáltan nem a területhez tartozó) iránnyal
+function traceContour(grid, cols, rows, startX, startY, backDir, val) {
   const boundary = [[startX, startY]];
   let cx = startX, cy = startY;
 
@@ -202,7 +212,7 @@ export function traceContour(filled, cols, rows, startX, startY, backDir) {
       const idx = (backDir + i) % 8;
       const nb = NBR[idx];
       const nx = cx + nb.dx, ny = cy + nb.dy;
-      if (nx >= 0 && ny >= 0 && nx < cols && ny < rows && filled[ny * cols + nx]) {
+      if (nx >= 0 && ny >= 0 && nx < cols && ny < rows && grid[ny * cols + nx] === val) {
         found = [nx, ny];
         nextBackDir = (idx + 4) % 8;
         break;
@@ -217,59 +227,74 @@ export function traceContour(filled, cols, rows, startX, startY, backDir) {
   return boundary;
 }
 
-// mint traceContour, de a kezdőpontot (és a hozzá tartozó "háttér" irányt) maga
-// keresi meg a rács bal-felső sarkából indulva — egyszerűen összefüggő (lyuk
-// nélküli) kitöltött területekhez (pl. egy helyiség)
-export function traceContourFromScan(filled, cols, rows) {
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      if (filled[y * cols + x]) return traceContour(filled, cols, rows, x, y, 4);
-    }
+// A rács `match` értékű celláinak összefüggő területei, egyetlen végigjárással.
+// `labels`: cellánként a terület sorszáma (1-től; 0 = nem ide tartozik).
+// `regions`: a terület sorszáma, a bal-felső (sorfolytonosan első) cellája —
+// ettől balra biztosan nincs ugyanilyen terület, ezért a kontúrkövetés innen
+// indul —, és hogy kiér-e a rács szélére.
+// `diagonal`: a sarkukkal érintkező cellák is összetartoznak-e.
+export function labelRegions(grid, cols, rows, match, diagonal = false) {
+  const labels = new Int32Array(cols * rows);
+  const stack = new Int32Array(cols * rows); // minden cella legfeljebb egyszer kerül bele
+  const regions = [];
+  for (let start = 0; start < grid.length; start++) {
+    if (grid[start] !== match || labels[start]) continue;
+    const region = { id: regions.length + 1, x: start % cols, y: Math.floor(start / cols), edge: false };
+    region.edge = flood(grid, labels, stack, cols, rows, start, match, region.id, diagonal);
+    regions.push(region);
   }
-  return [];
+  return { labels, regions };
 }
 
-// a `blocked` (fal) és `filled` (a rács szélétől elért, tehát épületen KÍVÜLI
-// terület) rácsban megkeresi az ÖSSZES, falak által teljesen körülzárt üres
-// foltot (minden helyiség-szerű "lyukat", akár többet is egymástól
-// függetlenül) — a traceContourFromScan csak az elsőt találná meg. Minden
-// lyukhoz visszaadja a saját (csak rá vonatkozó) kitöltött-rácsát is, mert a
-// cellToFacePoint-nak ez kell a fal felé néző pontos szélpont kiszámolásához
-export function traceAllHoles(blocked, filled, cols, rows) {
-  const visited = new Uint8Array(cols * rows);
-  const holes = [];
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      const idx = y * cols + x;
-      if (blocked[idx] || filled[idx] || visited[idx]) continue;
+// egyetlen összefüggő terület a kezdő cellából; { filled, edge }
+export function floodRegion(grid, cols, rows, start) {
+  const filled = new Uint8Array(cols * rows);
+  const edge = flood(grid, filled, new Int32Array(cols * rows), cols, rows, start, grid[start], 1, false);
+  return { filled, edge };
+}
 
-      const comp = new Uint8Array(cols * rows);
-      const stack = [[x, y]];
-      comp[idx] = 1; visited[idx] = 1;
-      while (stack.length) {
-        const [cx, cy] = stack.pop();
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = cx + dx, ny = cy + dy;
-          if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
-          const nidx = ny * cols + nx;
-          if (blocked[nidx] || filled[nidx] || visited[nidx]) continue;
-          visited[nidx] = 1; comp[nidx] = 1;
-          stack.push([nx, ny]);
-        }
-      }
-      const contourCells = traceContourFromScan(comp, cols, rows);
-      if (contourCells.length >= 3) holes.push({ comp, contourCells });
-    }
+// a közös kitöltő: `out`-ba írja az `id`-t; igaz, ha a terület a rács szélét érinti
+function flood(grid, out, stack, cols, rows, start, match, id, diagonal) {
+  let top = 0, edge = false;
+  out[start] = id;
+  stack[top++] = start;
+  const visit = i => {
+    if (grid[i] === match && !out[i]) { out[i] = id; stack[top++] = i; }
+  };
+  while (top) {
+    const i = stack[--top];
+    const x = i % cols, y = (i - x) / cols;
+    const l = x > 0, r = x < cols - 1, u = y > 0, d = y < rows - 1;
+    if (!l || !r || !u || !d) edge = true;
+    if (l) visit(i - 1);
+    if (r) visit(i + 1);
+    if (u) visit(i - cols);
+    if (d) visit(i + cols);
+    if (!diagonal) continue;
+    if (l && u) visit(i - cols - 1);
+    if (r && u) visit(i - cols + 1);
+    if (l && d) visit(i + cols - 1);
+    if (r && d) visit(i + cols + 1);
   }
-  return holes;
+  return edge;
+}
+
+// egy terület kontúrja a valódi falsíkokra illesztett sokszögként; null, ha
+// túl apró. (x, y): a terület sorfolytonosan első cellája.
+export function regionPolygon(grid, cols, rows, x, y, val, minX, minY, cell, planes) {
+  const cells = traceContour(grid, cols, rows, x, y, 4, val);
+  if (cells.length < 3) return null;
+  const poly = snapPolygonToPlanes(sharpenCorners(simplifyPolygon(cells.map(([gx, gy]) =>
+    cellToFacePoint(gx, gy, grid, cols, rows, minX, minY, cell, val))), cell), planes, cell);
+  return poly.length >= 3 ? poly : null;
 }
 
 // egy határ-cella közepe helyett a valódi cellaszélig tolt pontot adja vissza —
 // a puszta cellaközép fél cellányi rést hagyna a fal felé, mert a kontúr a
 // kitöltött cellák KÖZEPÉN, nem a szélén húzódik
-export function cellToFacePoint(gx, gy, filled, cols, rows, minX, minY, cell) {
+function cellToFacePoint(gx, gy, grid, cols, rows, minX, minY, cell, val) {
   const half = cell / 2;
-  const blockedAt = (x, y) => x < 0 || y < 0 || x >= cols || y >= rows || !filled[y * cols + x];
+  const blockedAt = (x, y) => x < 0 || y < 0 || x >= cols || y >= rows || grid[y * cols + x] !== val;
   let ox = 0, oy = 0;
   if (blockedAt(gx + 1, gy)) ox += half;
   if (blockedAt(gx - 1, gy)) ox -= half;
@@ -279,7 +304,7 @@ export function cellToFacePoint(gx, gy, filled, cols, rows, minX, minY, cell) {
 }
 
 // egymással kollineáris pontok eldobása, hogy a lépcsős rács-kontúr tiszta töréspontokat adjon
-export function simplifyPolygon(pts) {
+function simplifyPolygon(pts) {
   if (pts.length < 3) return pts;
   const n = pts.length;
   const out = [];
@@ -298,7 +323,7 @@ export function simplifyPolygon(pts) {
 // szakaszokra darabolta, és szabad falvégnél a rajzon is szemet szúrt.
 // A valóságban ez éles derékszög: a rövid átlós élt eldobjuk, és a két
 // szomszédos, tengely-párhuzamos élt a metszéspontjukig hosszabbítjuk.
-export function sharpenCorners(pts, cell) {
+function sharpenCorners(pts, cell) {
   const maxDiag = cell * 1.5;
   let poly = pts;
 
@@ -334,11 +359,10 @@ export function sharpenCorners(pts, cell) {
   return poly.length >= 3 ? poly : pts;
 }
 
-// A levágott sarok visszaállítása. A ferde él két végpontja már a VALÓDI
-// falsíkon ül — mindegyik abban a koordinátájában, amelyikben a hozzá tartozó
-// hosszú éltől eltér (a hosszú él a rács miatt fél cellával kijjebb fut).
-// Ezért az éles sarok e két "szabad" koordináta párja, nem pedig a két hosszú
-// él metszéspontja: utóbbi az egész alaprajzot fél cellával felfújná.
+// A levágott sarok visszaállítása: a két szomszédos, tengely-párhuzamos él
+// metszéspontja. A rács legfeljebb fél cellás hibája itt még benne van; azt a
+// snapPolygonToPlanes tünteti el (egy egész cellásat már nem tudna, ezért nem
+// szabad a sarokból továbbiakat levágni).
 function axisCorner(prev, cur, next, after) {
   const EPSA = 1e-6;
   const prevHoriz = Math.abs(cur.y - prev.y) < EPSA && Math.abs(cur.x - prev.x) > EPSA;
@@ -346,8 +370,8 @@ function axisCorner(prev, cur, next, after) {
   const nextHoriz = Math.abs(after.y - next.y) < EPSA && Math.abs(after.x - next.x) > EPSA;
   const nextVert = Math.abs(after.x - next.x) < EPSA && Math.abs(after.y - next.y) > EPSA;
 
-  if (prevHoriz && nextVert) return { x: cur.x, y: next.y };
-  if (prevVert && nextHoriz) return { x: next.x, y: cur.y };
+  if (prevHoriz && nextVert) return { x: next.x, y: cur.y };
+  if (prevVert && nextHoriz) return { x: cur.x, y: next.y };
   return null;
 }
 
@@ -356,7 +380,7 @@ function axisCorner(prev, cur, next, after) {
 // húzzuk, ha az `tol`-on belül van — így a legfeljebb egy cellányi
 // raszter-hiba eltűnik, és a szomszédos élek is pontosan egy vonalba állnak
 // (ettől olvadnak össze a hajszálnyi lépcsők).
-export function snapPolygonToPlanes(poly, planes, tol) {
+function snapPolygonToPlanes(poly, planes, tol) {
   const snap = (v, list) => {
     let best = v, bestD = tol;
     for (const p of list) {

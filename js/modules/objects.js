@@ -3,7 +3,7 @@
 // "offset" (az a-csomóponttól mért távolság, cm) írja le a nyílás közepét.
 
 import { newId, notify } from './state.js';
-import { nodeById, wallById, wallLengthOf, endDeduction } from './plan.js';
+import { nodeById, wallById, wallLengthOf, endDeduction, round1 } from './plan.js';
 import * as G from './geometry.js';
 
 const DEFAULT_WIDTH = { door: 90, window: 120 };
@@ -20,13 +20,22 @@ function clampOffset(offset, width, wallLen) {
   return Math.max(lo, Math.min(hi, offset));
 }
 
+// Húzáskor/elhelyezéskor a nyílás nem lóghat bele a fal végén csatlakozó falba:
+// a sarok a falsíknál van, nem a csomópontnál. Ha így nem férne el, marad a
+// lazább (tengelyig mért) korlát.
+function clampToFaces(plan, w, offset, width) {
+  const len = wallLengthOf(plan, w), half = width / 2;
+  const lo = endDeduction(plan, w, w.a) + half;
+  const hi = len - endDeduction(plan, w, w.b) - half;
+  return lo <= hi ? Math.max(lo, Math.min(hi, offset)) : clampOffset(offset, width, len);
+}
+
 export function addObject(plan, wallId, kind, offset, defaults = {}) {
   const w = wallById(plan, wallId);
   if (!w || w.bulge) return null; // íves falba egyelőre nem
   const width = defaults.width > 0 ? defaults.width : DEFAULT_WIDTH[kind];
   const height = defaults.height > 0 ? defaults.height : DEFAULT_HEIGHT[kind];
-  const len = wallLengthOf(plan, w);
-  const obj = { id: newId(), kind, wallId, width, height, offset: clampOffset(offset, width, len) };
+  const obj = { id: newId(), kind, wallId, width, height, offset: wholeCmOffset(plan, w, offset, width) };
   if (kind === 'door') {
     obj.flipHinge = !!defaults.flipHinge;
     obj.flipSide = !!defaults.flipSide;
@@ -52,8 +61,14 @@ export function deleteObject(plan, id) {
 export function moveObjectAlongWall(plan, obj, offset) {
   const w = wallById(plan, obj.wallId);
   if (!w) return;
-  obj.offset = clampOffset(offset, obj.width, wallLengthOf(plan, w));
+  obj.offset = wholeCmOffset(plan, w, offset, obj.width);
   notify();
+}
+
+// a nyílás a sarkától egész cm-re kerüljön (egérrel különben 87,3412… cm jönne ki)
+function wholeCmOffset(plan, w, offset, width) {
+  const base = endDeduction(plan, w, w.a) + width / 2;
+  return round1(clampToFaces(plan, w, base + Math.round(offset - base), width));
 }
 
 export function resizeObject(plan, obj, width) {
@@ -99,7 +114,7 @@ export function resizeObjectEdge(plan, obj, edge, newEdgeOffset) {
   const len = wallLengthOf(plan, w);
   const otherOffset = edge === 'p1' ? obj.offset + obj.width / 2 : obj.offset - obj.width / 2;
   let width = edge === 'p1' ? otherOffset - newEdgeOffset : newEdgeOffset - otherOffset;
-  width = Math.max(20, Math.min(len - 2 * MIN_MARGIN, width));
+  width = Math.round(Math.max(20, Math.min(len - 2 * MIN_MARGIN, width)));
   const center = edge === 'p1' ? otherOffset - width / 2 : otherOffset + width / 2;
   obj.width = width;
   obj.offset = clampOffset(center, width, len);
@@ -155,7 +170,7 @@ export function setOpeningClearance(plan, obj, which, value) {
   const offset = which === 'fromEnd'
     ? c.len - c.endCut - value - half
     : c.startCut + value + half;
-  obj.offset = clampOffset(offset, obj.width, c.len);
+  obj.offset = round1(clampToFaces(plan, c.wall, offset, obj.width));
   notify();
 }
 

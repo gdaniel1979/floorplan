@@ -6,12 +6,12 @@ import { getSvg, getOverlay, getScale, clientToWorld, beginPan, el } from './can
 import { getPlan, findNodeNear, nodeById, wallById, addNode, addWall, deleteWall, mergeNodes, cleanupOrphanNodes, setWallInteriorLength, wallInteriorLengthOf, endDeductionAt, wallClearances, setWallClearance, round1 } from './plan.js';
 import * as G from './geometry.js';
 import { ui } from './uistate.js';
-import { notify, activeLevel } from './state.js';
+import { notify, activeLevel, setState } from './state.js';
 import { snapshot, checkpoint } from './history.js';
 import { GRID_MINOR } from './config.js';
-import { renderAll, scheduleViewRender } from './render.js';
+import { renderAll, scheduleRender } from './render.js';
 import { measureSnap, showMeasureHover } from './measure.js';
-import { addRoomAt, renameRoom, recolorRoom, deleteRoom, setRoomHeight } from './rooms.js';
+import { addRoomAt, renameRoom, recolorRoom, deleteRoom, setRoomHeight, centerRoomSeeds } from './rooms.js';
 import { addObject, deleteObject, moveObjectAlongWall, resizeObjectEdge, offsetOnWall, openingClearances, setOpeningClearance, pinOpenings } from './objects.js';
 import { addFurniture, deleteFurniture, moveFurniture, snappedRotationInfo, rotateHandlePoint, wallSnapPosition, furnitureClearances, setFurnitureClearance } from './furniture.js';
 import { showToast } from './toast.js';
@@ -27,6 +27,9 @@ let drag = null;
 const lastNodeByLevel = new Map();
 // szóköz lenyomva tartva: bal gombos húzás mindig a nézetet mozgatja
 let spaceHeld = false;
+// px – ennél kisebb egérmozgás még kattintás, nem húzás (a kéz remegésétől ne
+// ugorjon rácsra vagy a kurzor alá az, amit csak kijelölni akartak)
+const DRAG_THRESHOLD = 4;
 
 export function initTools() {
   svg = getSvg();
@@ -58,8 +61,14 @@ function isFormTarget(e) {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable;
 }
 
+// a rajz fölött nyitva van a 3D nézet vagy a PDF-párbeszéd: a billentyűk annak
+// szólnak, a háttérben nem törölhetnek és nem válthatnak eszközt
+function modalOpen() {
+  return ['view3d', 'pdf-dialog'].some(id => document.getElementById(id)?.hidden === false);
+}
+
 function onSpaceDown(e) {
-  if (isFormTarget(e)) return;
+  if (isFormTarget(e) || modalOpen()) return;
   if (e.code === 'Space' && !spaceHeld) {
     spaceHeld = true;
     svg.classList.add('space-pan');
@@ -81,7 +90,7 @@ const HINTS = {
   window: 'Kattints egy egyenes falra az ablak elhelyezéséhez. Utólag a fal mentén húzható, a szélei a szélesség módosításához. V: kijelölés.',
   measure: 'Nyomd le a bal gombot a kezdőpontban, húzd a végpontig, és engedd el: megjelenik a távolság cm-ben. A végek a fal sarkaira és síkjaira tapadnak; Shift: tapadás nélkül. Esc / V: kilépés.',
   furniture: 'Kattints a rajzra a kiválasztott tárgy elhelyezéséhez. Utólag húzható — fal közelében a széle a falsíkra tapad. Shift: 1 cm-es lépték, tapadás nélkül. Nyilakkal is tolható. Méret/forgatás/szín a Kijelölt tárgy panelen. V: kijelölés.',
-  select: 'Kattints falra, helyiségre, nyílászáróra vagy bútorra a kijelöléshez; húzd a fogantyúkat. Bútor fal közelében a falsíkra tapad. Húzás közben Shift: 1 cm-es lépték, tapadás nélkül; kijelölt tárgyat a nyilak is tolnak (Shift: 10 cm). A hossz-/névcímkére kattintva szerkeszthető. Del: törlés. F: falrajzolás, R: helyiség. Szóköz+húzás (vagy középső gomb): nézet mozgatása bárhonnan.',
+  select: 'Kattints falra, helyiségre, nyílászáróra vagy bútorra a kijelöléshez; húzd a fogantyúkat. Bútor fal közelében a falsíkra tapad. Húzás közben Shift: 1 cm-es lépték, tapadás nélkül; kijelölt tárgyat a nyilak is tolnak (Shift: 10 cm). A hossz-/névcímkére kattintva szerkeszthető. Húzás közben Esc: vissza az eredeti helyre. Del: törlés. F: falrajzolás, R: helyiség. Szóköz+húzás (vagy középső gomb): nézet mozgatása bárhonnan.',
 };
 
 export function setTool(tool) {
@@ -122,6 +131,10 @@ function tryResumeChain() {
 
 function onDown(e) {
   closeEditor();
+  // Egy oldalpanel mezője fókuszban maradna (a kijelölés lent letiltja a
+  // fókuszváltást): a Delete és a nyilak a mezőnek szólnának, és a félbehagyott
+  // érték a most kijelölt MÁSIK falra íródna. Előbb lezárjuk, a régi kijelöléssel.
+  if (document.activeElement && isFormTarget({ target: document.activeElement })) document.activeElement.blur();
   if (e.button === 1) { e.preventDefault(); beginPan(e); return; }
   if (e.button !== 0) return;
   // szóköz lenyomva tartva: bal gombos húzás mindig a nézetet mozgatja,
@@ -133,6 +146,9 @@ function onDown(e) {
   if (!plan) return;
 
   if (ui.tool === 'wall') {
+    // a rajzolást lezáró dupla kattintás második fele nem új pont (egy fél- vagy
+    // egész falvastagságnyi csonk falat hagyott a lánc végén)
+    if (e.detail > 1 && liveChain()) return;
     placePoint(plan, p);
     return;
   }
@@ -165,12 +181,17 @@ function onDown(e) {
   if (t.dataset?.handle) {
     const kind = t.dataset.handle;
     if (kind === 'objP1' || kind === 'objP2' || kind === 'objCenter') {
-      startObjectHandleDrag(plan, kind, t.dataset.object);
+      startObjectHandleDrag(plan, kind, t.dataset.object, p);
     } else if (kind === 'furnitureRotate') {
       startFurnitureRotateDrag(plan, t.dataset.furniture);
     } else {
       startHandleDrag(plan, kind, t.dataset.wall, p);
     }
+    return;
+  }
+
+  if (t.classList?.contains('len-label') && t.dataset.wallRun) {
+    openRunLengthEditor(t.dataset.wallRun.split(' '), parseFloat(t.dataset.runLength), e.clientX, e.clientY);
     return;
   }
 
@@ -219,7 +240,7 @@ function onDown(e) {
     ui.selectedRoomId = null;
     ui.selectedFurnitureId = null;
     renderAll();
-    startObjectHandleDrag(plan, 'objCenter', t.dataset.object);
+    startObjectHandleDrag(plan, 'objCenter', t.dataset.object, p);
     return;
   }
 
@@ -326,12 +347,12 @@ function startMeasure(plan, p, shiftKey) {
   ui.measure = { a: { x: a.x, y: a.y }, b: { x: a.x, y: a.y } };
   ui.dragging = true;
   showMeasureHover(null);
-  scheduleViewRender();
+  scheduleRender();
   function move(ev) {
     if (!ui.measure) return; // húzás közben eszközt váltottak (Esc, V…): a mérés már törölve
     const b = measureSnap(plan, clientToWorld(ev.clientX, ev.clientY), ui.measure.a, ev.shiftKey);
     ui.measure.b = { x: b.x, y: b.y };
-    scheduleViewRender();
+    scheduleRender();
     showMeasureHover(b);
   }
   function up(ev) {
@@ -341,14 +362,20 @@ function startMeasure(plan, p, shiftKey) {
     move(ev);
     // puszta kattintás (húzás nélkül): nincs mit mutatni
     if (ui.measure && G.dist(ui.measure.a, ui.measure.b) < 0.5) ui.measure = null;
-    scheduleViewRender();
+    scheduleRender();
   }
   window.addEventListener('mousemove', move);
   window.addEventListener('mouseup', up);
 }
 
 function onKey(e) {
-  if (isFormTarget(e)) return;
+  if (isFormTarget(e) || modalOpen()) return;
+  // húzás közben a rajz nem változhat meg az egér alatt (törlés, eszközváltás);
+  // az Esc a húzást vonja vissza
+  if (drag) {
+    if (e.key === 'Escape') cancelDrag();
+    return;
+  }
 
   if (ui.tool === 'wall' && liveChain()) {
     if (/^[0-9]$/.test(e.key)) { draw.typed += e.key; refreshFloat(draw.client, wallFloatText()); return; }
@@ -467,7 +494,10 @@ function placePoint(plan, p) {
 // a szakasz végpontja az egér (vagy begépelt hossz) alapján, illesztésekkel
 function computeEnd(plan, mouse, typedLen = null) {
   const last = nodeById(plan, draw.lastNodeId);
-  const tol = 12 / getScale();
+  const mouseTol = 12 / getScale();
+  // Begépelt hossznál a szám a mérvadó: csak falvastagságon belül illesztünk.
+  // (Kis nagyításnál 12 px akár fél méter — a beírt 300-ból 320 lett.)
+  const tol = typedLen != null ? Math.min(mouseTol, ui.thickness) : mouseTol;
 
   // meglévő csomópontra illesztés (kivéve önmaga) — mindig elsőbbséget élvez,
   // hogy a lánc pontosan visszazárható legyen a kiindulópontra
@@ -519,7 +549,7 @@ function computeEnd(plan, mouse, typedLen = null) {
   // eltérő vastagságoknál elvétette a célfal tengelyét — a T-elágazás nem jött
   // létre, a célfal nem vágódott ketté, és utána egyben, két helyiségnyi
   // hosszan lehetett csak kijelölni.
-  const onWall = wallLineOnRay(plan, last, dir, point, ui.thickness);
+  const onWall = wallLineOnRay(plan, last, dir, point, ui.thickness, typedLen != null);
   if (onWall) {
     return withInterior(plan, last, { point: onWall.point, nodeId: null, len: G.dist(last, onWall.point) });
   }
@@ -565,7 +595,7 @@ function wallLineNear(plan, p, ownThickness, excludeNodeId = null, gridAlong = t
 
 // a rajzolás sugarát (last-ból dir irányba) melyik fal tengelye metszi a
 // számított végpont közelében — a metszéspontot adja vissza
-function wallLineOnRay(plan, last, dir, point, ownThickness) {
+function wallLineOnRay(plan, last, dir, point, ownThickness, exact) {
   let best = null;
   for (const w of plan.walls) {
     if (w.bulge) continue;
@@ -585,7 +615,7 @@ function wallLineOnRay(plan, last, dir, point, ownThickness) {
     const t = (ip.x - a.x) * ux + (ip.y - a.y) * uy;
     if (t < 1 || t > len - 1) continue; // a fal szakaszán kívül metszené a vonalát
     const d = G.dist(point, ip);
-    if (d > snapTol(w.thickness, ownThickness)) continue;
+    if (d > (exact ? (w.thickness + ownThickness) / 2 : snapTol(w.thickness, ownThickness))) continue;
     if (!best || d < best.d) best = { point: ip, d };
   }
   return best;
@@ -707,6 +737,11 @@ function endChain() {
 function startHandleDrag(plan, kind, wallId, startP) {
   const w = wallById(plan, wallId);
   if (!w) return;
+  if (kind === 'mid' && plan.objects.some(o => o.wallId === w.id)) {
+    showToast('Ajtót vagy ablakot tartalmazó fal nem görbíthető.');
+    return;
+  }
+  centerRoomSeeds(plan);
   const before = snapshot();
   ui.dragging = true;
 
@@ -724,27 +759,34 @@ function startHandleDrag(plan, kind, wallId, startP) {
     const otherId = kind === 'a' ? w.b : w.a;
     drag = { kind: 'node', nodeId, otherId, thickness: w.thickness, before, pins: pinOpenings(plan, [nodeId]) };
   }
-  bindDrag(plan);
+  bindDrag(plan, startP);
 }
 
 function startBodyDrag(plan, wallId, startP) {
   const w = wallById(plan, wallId);
   if (!w) return;
   const a = nodeById(plan, w.a), b = nodeById(plan, w.b);
+  centerRoomSeeds(plan);
   const before = snapshot();
   ui.dragging = true;
-  drag = { kind: 'body', w, orig: { ax: a.x, ay: a.y, bx: b.x, by: b.y }, start: startP, before,
+  // Más falhoz kapcsolódó fal csak ÖNMAGÁRA MERŐLEGESEN tolható: hosszirányban
+  // elcsúszva a rá merőleges szomszédok megferdülnének.
+  const joined = plan.walls.some(o => o !== w && [o.a, o.b].some(id => id === w.a || id === w.b));
+  drag = { kind: 'body', w, normal: joined ? G.normal(a, b) : null, orig: { ax: a.x, ay: a.y, bx: b.x, by: b.y }, start: startP, before,
            pins: pinOpenings(plan, [w.a, w.b]) };
-  bindDrag(plan);
+  bindDrag(plan, startP);
 }
 
-function startObjectHandleDrag(plan, kind, objectId) {
+function startObjectHandleDrag(plan, kind, objectId, startP) {
   const obj = plan.objects.find(o => o.id === objectId);
   if (!obj) return;
   const before = snapshot();
   ui.dragging = true;
-  drag = { kind, objectId, before };
-  bindDrag(plan);
+  // a megfogás helyét megjegyezzük: a nyílás ne a közepével ugorjon a kurzor alá
+  const w = wallById(plan, obj.wallId);
+  const held = kind === 'objCenter' ? obj.offset : obj.offset + (kind === 'objP1' ? -1 : 1) * obj.width / 2;
+  drag = { kind, objectId, before, grab: w ? held - offsetOnWall(plan, w, startP) : 0 };
+  bindDrag(plan, startP);
 }
 
 function startFurnitureDrag(plan, furnitureId, startP) {
@@ -753,7 +795,7 @@ function startFurnitureDrag(plan, furnitureId, startP) {
   const before = snapshot();
   ui.dragging = true;
   drag = { kind: 'furniture', item, orig: { x: item.x, y: item.y }, start: startP, before };
-  bindDrag(plan);
+  bindDrag(plan, startP);
 }
 
 function startFurnitureRotateDrag(plan, furnitureId) {
@@ -762,22 +804,54 @@ function startFurnitureRotateDrag(plan, furnitureId) {
   const before = snapshot();
   ui.dragging = true;
   drag = { kind: 'furnitureRotate', item, before };
-  bindDrag(plan);
+  bindDrag(plan, rotateHandlePoint(item));
 }
 
-function bindDrag(plan) {
-  function move(ev) {
-    const p = clientToWorld(ev.clientX, ev.clientY);
-    applyDrag(plan, p, ev.shiftKey);
+// A húzás csak néhány képpontnyi elmozdulás után kezdődik, és képkockánként
+// legfeljebb egyszer számol újra (az egér ennél sűrűbben is küldhet eseményt).
+function bindDrag(plan, startP) {
+  const rect = getSvg().getBoundingClientRect(), v0 = clientToWorld(rect.left, rect.top);
+  const s = getScale();
+  const from = { x: rect.left + (startP.x - v0.x) * s, y: rect.top + (startP.y - v0.y) * s };
+  let moved = false, last = null, frame = 0;
+
+  function apply() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    if (!last || !drag) return;
+    const ev = last;
+    last = null;
+    applyDrag(plan, clientToWorld(ev.clientX, ev.clientY), ev.shiftKey);
   }
-  function up(ev) {
-    const p = clientToWorld(ev.clientX, ev.clientY);
-    finishDrag(plan, p);
+  function move(ev) {
+    if (!moved && Math.hypot(ev.clientX - from.x, ev.clientY - from.y) < DRAG_THRESHOLD) return;
+    moved = true;
+    last = ev;
+    if (!frame) frame = requestAnimationFrame(apply);
+  }
+  function unbind() {
+    cancelAnimationFrame(frame);
     window.removeEventListener('mousemove', move);
     window.removeEventListener('mouseup', up);
   }
+  function up(ev) {
+    move(ev);
+    apply();
+    unbind();
+    finishDrag(plan, moved);
+  }
+  drag.unbind = unbind;
   window.addEventListener('mousemove', move);
   window.addEventListener('mouseup', up);
+}
+
+// Esc: minden visszaáll a megfogás előtti állapotra
+function cancelDrag() {
+  const { before, unbind } = drag;
+  unbind();
+  drag = null;
+  ui.dragging = false;
+  setState(before);
 }
 
 function applyDrag(plan, p, shiftKey) {
@@ -792,10 +866,13 @@ function applyDrag(plan, p, shiftKey) {
     // A "közelebbi nyer" azért kell, mert egy sarok-csomópont pár centire
     // lehet attól a helytől, ahova a végpontot tenni akarjuk: ha mindig a
     // csomópont győzne, a fal a sarokra ugorva megferdülne.
-    const near = findNodeNear(plan, p, tol, drag.nodeId);
-    const onWall = wallLineNear(plan, p, drag.thickness || ui.thickness, drag.nodeId, false);
+    // Shift: 1 cm-es lépték, tapadás nélkül
+    const near = shiftKey ? null : findNodeNear(plan, p, tol, drag.nodeId);
+    const onWall = shiftKey ? null : wallLineNear(plan, p, drag.thickness || ui.thickness, drag.nodeId, false);
     const dNode = near ? G.dist(p, near) : Infinity;
     const dWall = onWall ? onWall.d : Infinity;
+    // elengedéskor pontosan az történik, amit húzás közben mutattunk
+    drag.mergeInto = near && dNode <= dWall ? near.id : null;
 
     if (near && dNode <= dWall) { n.x = near.x; n.y = near.y; }
     else if (onWall) {
@@ -810,7 +887,7 @@ function applyDrag(plan, p, shiftKey) {
         else if (Math.abs(onWall.dir.y) < 1e-6 && Math.abs(other.x - n.x) <= tol) n.x = other.x;
       }
     }
-    else { const g = G.snapToGrid(p, GRID_MINOR); n.x = g.x; n.y = g.y; }
+    else { const g = G.snapToGrid(p, shiftKey ? 1 : GRID_MINOR); n.x = g.x; n.y = g.y; }
     drag.pins(); // a csatlakozó falak nyílásai maradjanak a helyükön
     notify();
     // az illesztés jelzése oda kerül, ahova a végpont TÉNYLEGESEN ugrott
@@ -829,11 +906,17 @@ function applyDrag(plan, p, shiftKey) {
     // Shift: finom (1 cm-es) lépték a szokásos 10 cm helyett — a pontos
     // értéket a szabad-táv számra kattintva is be lehet írni
     const step = shiftKey ? 1 : GRID_MINOR;
-    const dx = Math.round((p.x - drag.start.x) / step) * step;
-    const dy = Math.round((p.y - drag.start.y) / step) * step;
+    const mx = p.x - drag.start.x, my = p.y - drag.start.y;
+    let dx, dy;
+    if (drag.normal) {
+      const along = Math.round((mx * drag.normal.x + my * drag.normal.y) / step) * step;
+      dx = drag.normal.x * along; dy = drag.normal.y * along;
+    } else {
+      dx = Math.round(mx / step) * step; dy = Math.round(my / step) * step;
+    }
     const a = nodeById(plan, drag.w.a), b = nodeById(plan, drag.w.b);
-    a.x = drag.orig.ax + dx; a.y = drag.orig.ay + dy;
-    b.x = drag.orig.bx + dx; b.y = drag.orig.by + dy;
+    a.x = round1(drag.orig.ax + dx); a.y = round1(drag.orig.ay + dy);
+    b.x = round1(drag.orig.bx + dx); b.y = round1(drag.orig.by + dy);
     drag.pins();
     notify();
   } else if (drag.kind === 'mid') {
@@ -853,7 +936,7 @@ function applyDrag(plan, p, shiftKey) {
     if (!obj) return;
     const w = wallById(plan, obj.wallId);
     if (!w) return;
-    const offset = offsetOnWall(plan, w, p);
+    const offset = offsetOnWall(plan, w, p) + drag.grab;
     if (drag.kind === 'objCenter') moveObjectAlongWall(plan, obj, offset);
     else resizeObjectEdge(plan, obj, drag.kind === 'objP1' ? 'p1' : 'p2', offset);
   } else if (drag.kind === 'furniture') {
@@ -893,32 +976,15 @@ function applyDrag(plan, p, shiftKey) {
   }
 }
 
-function finishDrag(plan, p) {
-  if (drag?.kind === 'node') {
-    // Másik csomópontra ejtve: összevonás (falak összekapcsolása). De csak
-    // akkor, ha a csomópont KÖZELEBB van, mint a legközelebbi fal tengelye —
-    // különben egy pár centire lévő sarok magához rántaná azt a végpontot,
-    // amit épp a fal oldalára akartunk tenni, és a fal megferdülne. Ez az
-    // összevonás egyébként felül is írta a húzás közbeni fal-illesztést.
-    const tol = 12 / getScale();
-    const near = findNodeNear(plan, p, tol, drag.nodeId);
-    const onWall = wallLineNear(plan, p, drag.thickness || ui.thickness, drag.nodeId, false);
-    const dNode = near ? G.dist(p, near) : Infinity;
-    const dWall = onWall ? onWall.d : Infinity;
-    if (near && dNode <= dWall) {
-      mergeNodes(plan, near.id, drag.nodeId);
-      if (!wallById(plan, ui.selectedWallId)) ui.selectedWallId = null;
-      notify();
-    }
-  }
-  if (drag) {
-    repairWallNetwork(plan); // a húzott csomópont/fal más fal vonalára kerülhetett
-    notify();
-    checkpoint(drag.before);
-  }
+function finishDrag(plan, moved) {
+  const done = drag;
   drag = null;
-  ui.dragging = false;
-  renderAll(); // a húzás alatt gyorsítótárazott helyiség-nyomvonalak most frissülnek pontosra
+  ui.dragging = false; // a húzás alatt gyorsítótárazott helyiség-alakok most frissülnek
+  if (!moved) { renderAll(); return; }
+  if (done.kind === 'node' && done.mergeInto) mergeNodes(plan, done.mergeInto, done.nodeId);
+  repairWallNetwork(plan); // a húzott csomópont/fal más fal vonalára kerülhetett
+  notify();
+  checkpoint(done.before);
 }
 
 // a szabad-táv szám szerkesztése: a fal ONNAN elfelé/felé tolódik, hogy az
@@ -931,7 +997,8 @@ function openClearanceEditor(wallId, sideKey, clientX, clientY) {
   const side = c && c[sideKey];
   if (!side) return;
 
-  openValueEditor(Math.round(side.clear), clientX, clientY, v => {
+  openValueEditor(side.clear, clientX, clientY, v => {
+    centerRoomSeeds(plan);
     const before = snapshot();
     setWallClearance(plan, w, sideKey, v);
     repairWallNetwork(plan);
@@ -949,11 +1016,11 @@ function openFurnitureClearanceEditor(furnitureId, sideKey, clientX, clientY) {
   const side = item && furnitureClearances(plan, item).find(c => c.key === sideKey);
   if (!side) return;
 
-  openValueEditor(Math.round(side.dist), clientX, clientY, v => {
+  openValueEditor(side.dist, clientX, clientY, v => {
     const before = snapshot();
     setFurnitureClearance(plan, item, sideKey, v);
     checkpoint(before);
-  });
+  }, 0);
 }
 
 // a nyílászáró saroktól mért távolságának szerkesztése: a nyílás a fal mentén
@@ -965,11 +1032,11 @@ function openCornerEditor(objectId, which, clientX, clientY) {
   const c = obj && openingClearances(plan, obj);
   if (!c) return;
 
-  openValueEditor(Math.round(which === 'fromEnd' ? c.fromEnd : c.fromStart), clientX, clientY, v => {
+  openValueEditor(which === 'fromEnd' ? c.fromEnd : c.fromStart, clientX, clientY, v => {
     const before = snapshot();
     setOpeningClearance(plan, obj, which, v);
     checkpoint(before);
-  });
+  }, 0);
 }
 
 // ------------------------------------------------- hossz-címke szerkesztése
@@ -983,17 +1050,50 @@ function openLengthEditor(wallId, clientX, clientY) {
   ui.selectedWallId = wallId;
   ui.selectedRoomId = null;
   ui.selectedObjectId = null;
+  ui.selectedFurnitureId = null;
   renderAll();
 
-  openValueEditor(Math.round(wallInteriorLengthOf(plan, w)), clientX, clientY, v => {
+  openValueEditor(wallInteriorLengthOf(plan, w), clientX, clientY, v => {
+    centerRoomSeeds(plan);
     const before = snapshot();
     setWallInteriorLength(plan, w, v, ui.wallGrow); // a címke belméretet mutat, a bevitel is az
     checkpoint(before);
   });
 }
 
+// T-elágazásoknál több darabra vágott, de egyenesen végigfutó fal közös címkéje:
+// a teljes hossz változását az egyik szélső darab veszi fel — amelyiknek a
+// külső vége kevésbé beépített, egyformánál a rajz közepétől távolabbi
+function openRunLengthEditor(wallIds, total, clientX, clientY) {
+  closeEditor();
+  const plan = getPlan();
+  const walls = wallIds.map(id => wallById(plan, id));
+  if (walls.length < 2 || walls.some(w => !w)) return;
+
+  openValueEditor(total, clientX, clientY, v => {
+    const outer = (w, inner) => (w.a === inner.a || w.a === inner.b ? 'b' : 'a');
+    const ends = [[walls[0], walls[1]], [walls.at(-1), walls.at(-2)]].map(([w, inner]) => {
+      const end = outer(w, inner), node = nodeById(plan, w[end]);
+      const degree = plan.walls.filter(o => o.a === node.id || o.b === node.id).length;
+      return { w, end, node, degree };
+    });
+    const c = { x: 0, y: 0 };
+    for (const n of plan.nodes) { c.x += n.x / plan.nodes.length; c.y += n.y / plan.nodes.length; }
+    ends.sort((p, q) => p.degree - q.degree || G.dist(q.node, c) - G.dist(p.node, c));
+    const { w, end } = ends[0];
+    const len = wallInteriorLengthOf(plan, w) + v - total;
+    if (len < 1) { showToast('Ennyivel nem rövidíthető: a fal szélső szakasza elfogyna.'); return; }
+
+    centerRoomSeeds(plan);
+    const before = snapshot();
+    setWallInteriorLength(plan, w, len, end);
+    checkpoint(before);
+  });
+}
+
 // a rajzra kitett kis cm-beviteli buborék (hossz- és szabad-táv szerkesztéshez)
-function openValueEditor(initial, clientX, clientY, onCommit) {
+function openValueEditor(value, clientX, clientY, onCommit, min = 1) {
+  const initial = String(round1(value));
   const rect = wrap.getBoundingClientRect();
   editorEl = document.createElement('div');
   editorEl.className = 'len-editor';
@@ -1002,7 +1102,8 @@ function openValueEditor(initial, clientX, clientY, onCommit) {
 
   const input = document.createElement('input');
   input.type = 'number';
-  input.min = '1';
+  input.min = String(min);
+  input.step = 'any';
   input.value = initial;
   editorEl.appendChild(input);
   editorEl.append(' cm');
@@ -1019,7 +1120,9 @@ function openValueEditor(initial, clientX, clientY, onCommit) {
     if (done) return;
     done = true;
     const v = parseFloat(input.value);
-    if (commit && v > 0) onCommit(v);
+    // csak a tényleg átírt érték számít: a puszta megnézés (kattintás, majd
+    // kattintás máshova) semmit ne mozdítson el
+    if (commit && input.value !== initial && v >= min) onCommit(v);
     box.remove();
     if (editorEl === box) editorEl = null;
     editorFinish = null;
@@ -1044,6 +1147,7 @@ function openRoomEditor(roomId, clientX, clientY) {
   ui.selectedRoomId = roomId;
   ui.selectedWallId = null;
   ui.selectedObjectId = null;
+  ui.selectedFurnitureId = null;
   renderAll();
 
   const rect = wrap.getBoundingClientRect();
@@ -1065,6 +1169,7 @@ function openRoomEditor(roomId, clientX, clientY) {
   heightInput.min = '1';
   heightInput.step = '1';
   heightInput.value = Math.round(room.height);
+  const initialHeight = heightInput.value;
   heightInput.title = 'Belmagasság (cm)';
 
   const colorInput = document.createElement('input');
@@ -1094,7 +1199,7 @@ function openRoomEditor(roomId, clientX, clientY) {
       const v = nameInput.value.trim();
       if (v && v !== room.name) renameRoom(plan, roomId, v);
       const h = parseFloat(heightInput.value);
-      if (h > 0 && h !== room.height) setRoomHeight(plan, roomId, h);
+      if (h > 0 && heightInput.value !== initialHeight) setRoomHeight(plan, roomId, h);
       if (colorInput.value !== room.color) recolorRoom(plan, roomId, colorInput.value);
       checkpoint(before);
     }

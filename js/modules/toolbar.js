@@ -2,11 +2,12 @@
 
 import { ui } from './uistate.js';
 import { setTool } from './tools.js';
+import { renderAll } from './render.js';
 import { getPlan, wallById, setWallInteriorLength, setWallThickness } from './plan.js';
 import { notify } from './state.js';
 import { snapshot, checkpoint } from './history.js';
 import { CATALOG, catalogGroups, LAYER_LABELS, setFurnitureSize, setFurnitureRotation, clearFurniture, setStairSteps, setStairDir, setStairShape, setStairArmW, setFurnitureColor } from './furniture.js';
-import { setRoomHeight } from './rooms.js';
+import { setRoomHeight, deleteRoom, centerRoomSeeds } from './rooms.js';
 import { LAYER_GROUPS, setLayer, setGroup, groupState, onLayersSync, showFurnitureLayers } from './layers.js';
 import { resizeObject, setObjectHeight } from './objects.js';
 
@@ -64,6 +65,22 @@ function initSurfacesControls() {
     setRoomHeight(getPlan(), input.dataset.room, v);
     checkpoint(before);
   });
+
+  // × : törlés; a sor többi része: a helyiség kijelölése a rajzon
+  container.addEventListener('click', e => {
+    const row = e.target.closest('.surface-row');
+    if (!row || e.target.closest('.control-row')) return;
+    if (e.target.closest('.surface-delete')) {
+      const before = snapshot();
+      deleteRoom(getPlan(), row.dataset.room);
+      checkpoint(before);
+      return;
+    }
+    if (ui.tool !== 'select') setTool('select');
+    ui.selectedWallId = ui.selectedObjectId = ui.selectedFurnitureId = null;
+    ui.selectedRoomId = row.dataset.room;
+    renderAll();
+  });
 }
 
 // a kijelölt fal saját hossz-/vastagság-szerkesztője (render.js szinkronizálja
@@ -84,6 +101,7 @@ function initWallOptionsControls() {
     const v = parseFloat(lengthInput.value);
     if (!w || !(v > 0)) return;
     const plan = getPlan();
+    centerRoomSeeds(plan);
     const before = snapshot();
     setWallInteriorLength(plan, w, v, ui.wallGrow); // a mező belméretet mutat
     checkpoint(before);
@@ -392,12 +410,18 @@ function initFurnitureControls() {
   });
 
   const colorInput = document.getElementById('furniture-sel-color');
+  // a színválasztóban húzva folyamatosan jön az "input": az egész egyetlen
+  // visszavonható lépés legyen, ne töltse meg a visszavonási listát
+  let colorBefore = null;
   colorInput?.addEventListener('input', () => {
     const item = selectedFurniture();
     if (!item) return;
-    const before = snapshot();
+    colorBefore ??= snapshot();
     setFurnitureColor(getPlan(), item, colorInput.value);
-    checkpoint(before);
+  });
+  colorInput?.addEventListener('change', () => {
+    if (colorBefore) checkpoint(colorBefore);
+    colorBefore = null;
   });
 
   const shapeSelect = document.getElementById('stair-shape');

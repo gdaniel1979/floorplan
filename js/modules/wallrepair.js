@@ -40,6 +40,17 @@ export function repairWallNetwork(plan) {
   plan.nodes ??= [];
   plan.walls ??= [];
   plan.objects ??= [];
+
+  // árva hivatkozások (sérült vagy kézzel szerkesztett fájl): hiányzó végpontú
+  // fal, nem létező falba tett nyílászáró — ezeken később minden számítás elszállna
+  const nodeIds = new Set(plan.nodes.map(n => n.id));
+  if (plan.walls.some(w => !nodeIds.has(w.a) || !nodeIds.has(w.b))) {
+    plan.walls = plan.walls.filter(w => nodeIds.has(w.a) && nodeIds.has(w.b));
+  }
+  const wallIds = new Set(plan.walls.map(w => w.id));
+  if (plan.objects.some(o => !wallIds.has(o.wallId))) {
+    plan.objects = plan.objects.filter(o => wallIds.has(o.wallId));
+  }
   if (!plan.walls.length) return;
 
   for (let i = 0; i < 5; i++) {
@@ -117,7 +128,12 @@ function mergeCoincidentNodes(plan) {
   return true;
 }
 
-function wallKey(w) { return [w.a, w.b].sort().join('|'); }
+// az íves fal nem duplikátuma az ugyanazt a két pontot összekötő egyenesnek (pl.
+// kiugró íves ablak a húr mentén futó fallal); az ív előjele a fal irányától függ
+function wallKey(w) {
+  const swap = w.a > w.b;
+  return `${swap ? w.b : w.a}|${swap ? w.a : w.b}|${(swap ? -1 : 1) * (w.bulge || 0) || 0}`;
+}
 
 function mergeDuplicateWalls(plan) {
   const kept = [];

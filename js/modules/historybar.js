@@ -1,6 +1,7 @@
 // Visszavonás/ismétlés gombok a fejlécben + Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) billentyűk.
 
 import { undo, redo, canUndo, canRedo, onHistoryChange } from './history.js';
+import { ui } from './uistate.js';
 
 export function initHistoryBar() {
   const undoBtn = document.getElementById('undo-btn');
@@ -20,6 +21,7 @@ export function initHistoryBar() {
     const tag = e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (!e.ctrlKey && !e.metaKey) return;
+    if (ui.dragging) return; // húzás közben a rajz nem cserélhető ki az egér alól
 
     if (e.key === 'z' || e.key === 'Z') {
       e.preventDefault();

@@ -15,12 +15,14 @@
 // buborékban választható, későbbi (pl. anyagszámítási) felhasználáshoz.
 
 import { newId, notify } from './state.js';
-import { round1, wallFacePlanes } from './plan.js';
+import { round1, nodeById, wallFacePlanes, wallFingerprint } from './plan.js';
 import { ui } from './uistate.js';
 import * as R from './raster.js';
 
-const CELL = 2; // cm – mindig ez a felbontás, függetlenül az épület méretétől
-const RADII = [500, 1000, 2000]; // cm – próbált fél-oldalhosszak, ha a helyiség nagyobb
+// A próbált rácsok: fél-oldalhossz és cellaméret (cm). Az első, ami körbezárja a
+// helyiséget, nyer; a nagyok (udvar, telek) durvább cellával is pontosak, mert a
+// kontúr a végén a valódi falsíkokra illeszkedik.
+const GRIDS = [[300, 2], [500, 2], [1000, 2], [2000, 4], [5000, 10]];
 export const DEFAULT_ROOM_HEIGHT = 270; // cm – belmagasság, felület-számításhoz (surfaces.js)
 
 const DEFAULT_COLORS = ['#cfe8ff', '#ffe8cf', '#d9f2d0', '#f2d0e8', '#fff3b0', '#d0e8f2', '#e8d0f2', '#f2e0d0'];
@@ -34,19 +36,16 @@ function nextDefaultColor() {
 // --- flood fill egy adott pontból, helyi (kattintott pont körüli) rácson ---
 
 function floodFillRoom(plan, seed) {
-  for (let i = 0; i < RADII.length; i++) {
-    const isFinal = i === RADII.length - 1;
-    const res = tryFlood(plan, seed, RADII[i], isFinal);
-    if (res === 'expand') continue;
-    return res;
+  for (const [radius, cell] of GRIDS) {
+    const res = tryFlood(plan, seed, radius, cell);
+    if (res !== 'expand') return res;
   }
-  return null;
+  return null; // a legnagyobb rácson is kifut: tényleg nyitott
 }
 
-function tryFlood(plan, seed, radius, isFinal) {
-  const cell = CELL;
+function tryFlood(plan, seed, radius, cell) {
   const minX = seed.x - radius, minY = seed.y - radius;
-  const cols = Math.ceil((radius * 2) / cell), rows = Math.ceil((radius * 2) / cell);
+  const cols = Math.ceil((radius * 2) / cell), rows = cols;
 
   const blocked = new Uint8Array(cols * rows);
   for (const wall of plan.walls) {
@@ -56,33 +55,15 @@ function tryFlood(plan, seed, radius, isFinal) {
   R.blockNodeCorners(blocked, cols, rows, minX, minY, cell, plan);
 
   const sx = Math.floor((seed.x - minX) / cell), sy = Math.floor((seed.y - minY) / cell);
-  if (sx < 0 || sy < 0 || sx >= cols || sy >= rows || blocked[sy * cols + sx]) return null; // a pont falon van
+  if (blocked[sy * cols + sx]) return null; // a pont falon van
 
-  const filled = new Uint8Array(cols * rows);
-  const stack = [[sx, sy]];
-  filled[sy * cols + sx] = 1;
-  let touchedEdge = false;
+  const { filled, edge } = R.floodRegion(blocked, cols, rows, sy * cols + sx);
+  if (edge) return 'expand'; // vagy nyitott, vagy csak a helyi rács volt kicsi
 
-  while (stack.length) {
-    const [x, y] = stack.pop();
-    if (x === 0 || y === 0 || x === cols - 1 || y === rows - 1) touchedEdge = true;
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nx = x + dx, ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
-      const idx = ny * cols + nx;
-      if (blocked[idx] || filled[idx]) continue;
-      filled[idx] = 1;
-      stack.push([nx, ny]);
-    }
-  }
-
-  if (touchedEdge) return isFinal ? null : 'expand'; // vagy tényleg nyitott, vagy csak a helyi rács volt kicsi
-
-  const contourCells = R.traceContourFromScan(filled, cols, rows);
-  let poly = R.sharpenCorners(R.simplifyPolygon(contourCells.map(([gx, gy]) =>
-    R.cellToFacePoint(gx, gy, filled, cols, rows, minX, minY, cell))), cell);
-  poly = R.snapPolygonToPlanes(poly, wallFacePlanes(plan), cell);
-  if (poly.length < 3) return null;
+  const first = filled.indexOf(1);
+  const poly = R.regionPolygon(filled, cols, rows, first % cols, Math.floor(first / cols), 1,
+    minX, minY, cell, wallFacePlanes(plan));
+  if (!poly) return null;
 
   const { area, cx, cy } = R.polygonAreaAndCentroid(poly);
   return { poly, areaM2: area / 10000, centroid: { x: cx, y: cy }, filled, cols, rows, minX, minY, cell };
@@ -92,10 +73,7 @@ function tryFlood(plan, seed, radius, isFinal) {
 function wallNearBox(plan, wall, minX, minY, w, h) {
   const half = wall.thickness / 2 + 5;
   const maxX = minX + w, maxY = minY + h;
-  // a nodeById-t itt nem hívjuk direkt, hogy ne kelljen plan.js-t importálni csak ehhez —
-  // helyette a rasterizeWall úgyis ellenőrzi a csomópontok létezését
-  const nodeById = (id) => plan.nodes.find(n => n.id === id);
-  const a = nodeById(wall.a), b = nodeById(wall.b);
+  const a = nodeById(plan, wall.a), b = nodeById(plan, wall.b);
   if (!a || !b) return false;
   const wMinX = Math.min(a.x, b.x) - half, wMaxX = Math.max(a.x, b.x) + half;
   const wMinY = Math.min(a.y, b.y) - half, wMaxY = Math.max(a.y, b.y) + half;
@@ -106,16 +84,43 @@ export function polygonToPathD(poly) {
   return 'M ' + poly.map(p => `${p.x} ${p.y}`).join(' L ') + ' Z';
 }
 
-// --- helyiség-cache (render közben, húzás alatt nem számol újra) ---
-
-const traceCache = new Map(); // roomId -> utolsó sikeres nyomvonal
+// --- helyiség-cache ---
+//
+// A kitöltés drága (helyiségenként negyedmillió cella), a rajz viszont minden
+// nagyításkor és kijelöléskor újrarajzolódik. Ezért csak akkor számolunk újra, ha
+// a falak vagy a helyiség pontja változott; húzás közben az utolsó alak marad.
+const traceCache = new Map(); // roomId -> { key, trace }
 
 export function getRoomTrace(plan, room) {
-  if (ui.dragging && traceCache.has(room.id)) return traceCache.get(room.id);
+  const hit = traceCache.get(room.id);
+  if (ui.dragging && hit) return hit.trace;
+  const key = `${wallFingerprint(plan)}|${room.seed.x}|${room.seed.y}`;
+  if (hit?.key === key) return hit.trace;
   const trace = floodFillRoom(plan, room.seed);
-  if (trace) traceCache.set(room.id, trace);
-  else if (!ui.dragging) traceCache.delete(room.id);
-  return trace || traceCache.get(room.id) || null;
+  traceCache.set(room.id, { key, trace });
+  return trace;
+}
+
+// beleesik-e egy pont a nyomvonal területébe
+export function isPointInTrace(trace, x, y) {
+  const gx = Math.floor((x - trace.minX) / trace.cell);
+  const gy = Math.floor((y - trace.minY) / trace.cell);
+  if (gx < 0 || gy < 0 || gx >= trace.cols || gy >= trace.rows) return false;
+  return !!trace.filled[gy * trace.cols + gx];
+}
+
+// A helyiséget egyetlen belső pont azonosítja. Ha az a pont a fal közelében van
+// (oda kattintottak), egy fal arrébb húzása könnyen átlépi, és a helyiség eltűnne,
+// vagy a szomszédba ugrana. Ezért falmozgatás ELŐTT a pontot a helyiség közepére
+// tesszük. Közös területen (kitörölt válaszfal) nem, mert akkor a fal
+// visszarajzolása után mindkét helyiség ugyanarra az oldalra kerülne.
+export function centerRoomSeeds(plan) {
+  for (const room of plan.rooms) {
+    const trace = getRoomTrace(plan, room);
+    if (!trace || !isPointInTrace(trace, trace.centroid.x, trace.centroid.y)) continue;
+    if (plan.rooms.some(r => r !== room && isPointInTrace(trace, r.seed.x, r.seed.y))) continue;
+    room.seed = { x: round1(trace.centroid.x), y: round1(trace.centroid.y) };
+  }
 }
 
 // --- helyiség CRUD ---
@@ -127,11 +132,7 @@ export function addRoomAt(plan, seed) {
   if (!trace) return { ok: false, reason: 'not-enclosed' };
 
   for (const r of plan.rooms) {
-    const sx = Math.floor((r.seed.x - trace.minX) / trace.cell);
-    const sy = Math.floor((r.seed.y - trace.minY) / trace.cell);
-    if (sx >= 0 && sy >= 0 && sx < trace.cols && sy < trace.rows && trace.filled[sy * trace.cols + sx]) {
-      return { ok: true, room: r, existing: true };
-    }
+    if (isPointInTrace(trace, r.seed.x, r.seed.y)) return { ok: true, room: r, existing: true };
   }
 
   const room = {
@@ -142,7 +143,6 @@ export function addRoomAt(plan, seed) {
     seed: { x: round1(seed.x), y: round1(seed.y) },
   };
   plan.rooms.push(room);
-  traceCache.set(room.id, trace);
   notify();
   return { ok: true, room, existing: false };
 }

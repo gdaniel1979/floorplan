@@ -34,6 +34,7 @@ export function initPdfExport() {
   const dlg = document.getElementById('pdf-dialog');
   document.getElementById('pdf-cancel').addEventListener('click', () => { dlg.hidden = true; });
   dlg.addEventListener('click', e => { if (e.target === dlg) dlg.hidden = true; });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') dlg.hidden = true; });
   document.getElementById('pdf-go').addEventListener('click', () => {
     dlg.hidden = true;
     runExport(readOptions());

@@ -7,15 +7,16 @@ import { el, getContent, getOverlay, getScale, setGridVisible, setOriginVisible 
 import { getPlan, nodeById, wallById, wallLengthOf, wallInteriorLengthOf, endDeductionAt, throughPartner, wallClearances } from './plan.js';
 import * as G from './geometry.js';
 import { ui } from './uistate.js';
-import { getRoomTrace, polygonToPathD } from './rooms.js';
+import { getRoomTrace, isPointInTrace, polygonToPathD } from './rooms.js';
 import { objectGeometry, objectHeight, openingClearances, doorType, windowType } from './objects.js';
-import { getDimensionChains, wallOnChains, exteriorSilhouette, wallShapeHoles } from './exterior.js';
+import { getDimensionChains, wallOnChains, exteriorSilhouettes, wallShapePolygons } from './exterior.js';
 import { rotatedPoint, rotateHandlePoint, isStair, stairShape, stairArmW, furnitureColor, furnitureClearances } from './furniture.js';
 import { furnitureSymbolParts, hasSymbol, hidesBody } from './symbols.js';
 import { computeRoomSurfaces } from './surfaces.js';
 import { renderMeasure } from './measure.js';
 
 export function renderAll() {
+  pruneSelection();
   const plan = renderDrawing();
   if (!plan) return;
   updateDoorWindowPanel(plan);
@@ -24,11 +25,29 @@ export function renderAll() {
   updateSurfacesPanel(plan);
 }
 
-// Nézetváltáskor (pan/zoom) csak a rajz függ a léptéktől (vonalvastagságok,
-// feliratméretek), az oldalpanelek nem. Egy képkockán belül több egér-esemény
-// is érkezhet — ezeket egyetlen újrarajzolásba vonjuk össze.
-let viewFrame = 0;
+// Visszavonás, szintváltás vagy törlés után a kijelölt elem már nem létezhet a
+// látott rajzon — a beragadt kijelölés elnyelné a következő Delete-et
+function pruneSelection() {
+  const plan = getPlan();
+  const gone = (id, list) => id && !list?.some(x => x.id === id);
+  if (gone(ui.selectedWallId, plan?.walls)) ui.selectedWallId = null;
+  if (gone(ui.selectedRoomId, plan?.rooms)) ui.selectedRoomId = null;
+  if (gone(ui.selectedObjectId, plan?.objects)) ui.selectedObjectId = null;
+  if (gone(ui.selectedFurnitureId, plan?.furniture)) ui.selectedFurnitureId = null;
+}
+
+// Nagyításkor csak a rajz függ a léptéktől (vonalvastagságok, feliratméretek), az
+// oldalpanelek nem. Puszta eltoláskor (pan) pedig a rajz sem: azt a viewBox
+// egyedül elintézi, nincs mit újrarajzolni.
+let drawnScale = 0;
 export function scheduleViewRender() {
+  if (getScale() !== drawnScale) scheduleRender();
+}
+
+// Egy képkockán belül több egér-esemény is érkezhet — ezeket egyetlen
+// újrarajzolásba vonjuk össze.
+let viewFrame = 0;
+export function scheduleRender() {
   if (viewFrame) return;
   viewFrame = requestAnimationFrame(() => {
     viewFrame = 0;
@@ -48,7 +67,7 @@ function renderDrawing() {
 
   const plan = getPlan();
   if (!plan) return null;
-  const s = getScale();
+  const s = drawnScale = getScale();
 
   // helyiség-körvonalak legalul (nincs szín-kitöltés a rajzon — a szín csak
   // adatként/jegyzetként tárolódik), hogy a falak mindig felettük maradjanak
@@ -218,7 +237,9 @@ function renderDrawing() {
 // belmagasság-mezőt nem írja felül (ne szakítsa félbe a gépelést)
 function updateSurfacesPanel(plan) {
   const container = document.getElementById('surfaces-list');
-  if (!container || container.contains(document.activeElement)) return;
+  if (!container) return;
+  if (container.closest('[data-tabpanel]')?.hidden) return; // fülváltáskor úgyis frissül
+  if (document.activeElement?.tagName === 'INPUT' && container.contains(document.activeElement)) return;
 
   const surfaces = computeRoomSurfaces(plan);
   container.innerHTML = '';
@@ -226,7 +247,8 @@ function updateSurfacesPanel(plan) {
     const s = surfaces.get(room.id) || { floorAreaM2: 0, netWallAreaM2: 0 };
 
     const row = document.createElement('div');
-    row.className = 'surface-row';
+    row.className = 'surface-row' + (room.id === ui.selectedRoomId ? ' selected' : '');
+    row.dataset.room = room.id;
 
     const head = document.createElement('div');
     head.className = 'surface-row-head';
@@ -235,8 +257,12 @@ function updateSurfacesPanel(plan) {
     name.textContent = room.name;
     const floor = document.createElement('span');
     floor.className = 'muted';
-    floor.textContent = `${s.floorAreaM2.toFixed(1)} m² padló`;
-    head.append(name, floor);
+    floor.textContent = `${s.floorAreaM2.toFixed(1).replace('.', ',')} m² padló`;
+    const del = document.createElement('button');
+    del.className = 'icon-btn surface-delete';
+    del.textContent = '×';
+    del.title = `„${room.name}” törlése`;
+    head.append(name, floor, del);
 
     const heightRow = document.createElement('div');
     heightRow.className = 'control-row';
@@ -253,9 +279,22 @@ function updateSurfacesPanel(plan) {
 
     const wallArea = document.createElement('div');
     wallArea.className = 'surface-wall-area muted';
-    wallArea.textContent = `${s.netWallAreaM2.toFixed(1)} m² fal (nettó, nyílászárók nélkül)`;
+    wallArea.textContent = `${s.netWallAreaM2.toFixed(1).replace('.', ',')} m² fal (nettó, nyílászárók nélkül)`;
 
     row.append(head, heightRow, wallArea);
+
+    // kitörölt vagy elmozdított fal után a helyiség gazdátlan maradhat — a
+    // rajzon ilyenkor nem látszik, vagy a szomszédja feliratára íródik
+    const trace = getRoomTrace(plan, room);
+    const twin = trace && plan.rooms.find(r => r !== room && isPointInTrace(trace, r.seed.x, r.seed.y));
+    if (!trace || twin) {
+      const warn = document.createElement('div');
+      warn.className = 'surface-warn';
+      warn.textContent = twin
+        ? `Egy légtérben van ezzel: „${twin.name}”. Ha már nem külön helyiség, töröld.`
+        : 'Nincs falakkal körbezárva, ezért a rajzon nem látszik.';
+      row.append(warn);
+    }
     container.appendChild(row);
   }
 }
@@ -376,7 +415,7 @@ function appendStairDetails(g, item, s) {
   if (ui.layerVisible.furnitureLabels) {
     const c = P(item, plan.labelAt);
     const t = el('text', {
-      x: c.x, y: c.y, class: 'stair-label', 'font-size': 10 / s,
+      x: c.x, y: c.y, class: 'stair-label', 'font-size': 10 / s, 'stroke-width': 3 / s,
       'text-anchor': 'middle', 'dominant-baseline': 'middle',
     });
     t.textContent = `${up ? 'FEL' : 'LE'} ${steps} db`;
@@ -667,11 +706,8 @@ function directionLabel(from, to) {
 // kis kivágása — így a sraffozott terület pontosan a valódi, egybefüggő
 // falanyagot fedi, egyetlen körvonallal, varrat-vonalak nélkül
 function wallShapePathD(plan) {
-  const outer = exteriorSilhouette(plan);
-  if (!outer) return null;
-
-  let d = polygonToPathD(outer);
-  for (const hole of wallShapeHoles(plan)) d += ' ' + polygonToPathD(hole);
+  let d = wallShapePolygons(plan).map(polygonToPathD).join(' ');
+  if (!d) return null;
 
   for (const w of plan.walls) {
     if (w.bulge) continue; // az ívelt falak külön, saját rétegükben rajzolódnak
@@ -982,6 +1018,8 @@ function wallRunLengthLabel(plan, run, s) {
   const t = el('text', {
     x, y,
     class: 'len-label',
+    // kattintva a teljes hossz írható át: a lánc szélső fala nyúlik vagy rövidül
+    'data-wall-run': run.walls.map(w => w.id).join(' '), 'data-run-length': Math.round(totalLen * 10) / 10,
     'font-size': 12 / s,
     'stroke-width': 3 / s,
     'text-anchor': 'middle',
@@ -1118,7 +1156,7 @@ function roomLabel(room, trace, s) {
     y += heights[i] / 2;
     const t = el('text', {
       x: trace.centroid.x, y,
-      class: `room-text ${l.cls}`, 'data-room': room.id,
+      class: `room-text ${l.cls}`, 'data-room': room.id, 'stroke-width': 3 / s,
       'font-size': heights[i], 'text-anchor': 'middle', 'dominant-baseline': 'middle',
     });
     t.textContent = l.text;
@@ -1329,13 +1367,14 @@ function pointInPolygon(poly, p) {
 // mintarajzokon), belső falnál a nyitás-iránnyal ellentétes oldalra, hogy ne
 // fedje az ajtóívet
 function openingTagSide(plan, obj, geo) {
-  const outer = exteriorSilhouette(plan);
-  if (outer) {
+  const outlines = exteriorSilhouettes(plan);
+  if (outlines.length) {
+    const inside = p => outlines.some(poly => pointInPolygon(poly, p));
     const probe = geo.wall.thickness / 2 + 15;
     const plus = { x: geo.center.x + geo.normal.x * probe, y: geo.center.y + geo.normal.y * probe };
     const minus = { x: geo.center.x - geo.normal.x * probe, y: geo.center.y - geo.normal.y * probe };
-    const plusIn = pointInPolygon(outer, plus);
-    if (plusIn !== pointInPolygon(outer, minus)) return plusIn ? -1 : 1;
+    const plusIn = inside(plus);
+    if (plusIn !== inside(minus)) return plusIn ? -1 : 1;
   }
   return obj.kind === 'door' && !obj.flipSide ? -1 : 1;
 }
@@ -1362,7 +1401,7 @@ function openingSizeLabel(plan, obj, geo, s) {
   const bar = Math.max(obj.width * 0.42, 16 / s); // a törtvonal fél hossza
 
   const top = el('text', {
-    x: cx, y: cy - size * 0.62, 'font-size': size,
+    x: cx, y: cy - size * 0.62, 'font-size': size, 'stroke-width': 2.5 / s,
     'text-anchor': 'middle', 'dominant-baseline': 'middle',
   });
   top.textContent = String(Math.round(obj.width));
@@ -1372,7 +1411,7 @@ function openingSizeLabel(plan, obj, geo, s) {
   });
 
   const bottom = el('text', {
-    x: cx, y: cy + size * 0.62, 'font-size': size,
+    x: cx, y: cy + size * 0.62, 'font-size': size, 'stroke-width': 2.5 / s,
     'text-anchor': 'middle', 'dominant-baseline': 'middle',
   });
   bottom.textContent = formatMeters(objectHeight(obj));

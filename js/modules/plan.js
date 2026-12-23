@@ -3,7 +3,7 @@
 
 import { activeLevel, newId, notify } from './state.js';
 import * as G from './geometry.js';
-import { pinOpenings } from './objects.js';
+import { pinOpenings, objectGeometry, offsetOnWall } from './objects.js';
 
 export function getPlan() {
   const level = activeLevel();
@@ -23,7 +23,14 @@ export function nodeById(plan, id) { return plan.nodes.find(n => n.id === id); }
 export function wallById(plan, id) { return plan.walls.find(w => w.id === id); }
 
 export function findNodeNear(plan, p, tol, excludeId = null) {
-  return plan.nodes.find(n => n.id !== excludeId && Math.hypot(n.x - p.x, n.y - p.y) <= tol);
+  // a LEGKÖZELEBBI, nem az első: kis nagyításnál több csomópont is a tűrésen belül lehet
+  let best, bestD = tol;
+  for (const n of plan.nodes) {
+    if (n.id === excludeId) continue;
+    const d = Math.hypot(n.x - p.x, n.y - p.y);
+    if (d <= bestD) { best = n; bestD = d; }
+  }
+  return best;
 }
 
 export function addNode(plan, p) {
@@ -41,10 +48,32 @@ export function addWall(plan, aId, bId, thickness, bulge = 0) {
 }
 
 export function deleteWall(plan, id) {
+  const gone = wallById(plan, id);
   plan.walls = plan.walls.filter(w => w.id !== id);
   plan.objects = plan.objects.filter(o => o.wallId !== id); // a falba ágyazott nyílászárók is törlődnek
+  if (gone) for (const nodeId of [gone.a, gone.b]) joinStraightWalls(plan, nodeId);
   cleanupOrphanNodes(plan);
   notify();
+}
+
+// A T-elágazás a becsatlakozásnál kettévágja az átmenő falat. Ha a becsatlakozó
+// falat törlik, a két fél már semmi miatt nincs külön: egy fallá olvad vissza
+// (különben a fal darabokban maradna kijelölhető és húzható).
+function joinStraightWalls(plan, nodeId) {
+  const walls = plan.walls.filter(w => w.a === nodeId || w.b === nodeId);
+  if (walls.length !== 2) return;
+  const [keep, drop] = walls;
+  if (throughPartner(plan, nodeId, keep.id) !== drop) return;
+
+  const openings = plan.objects.filter(o => o.wallId === keep.id || o.wallId === drop.id)
+    .map(o => ({ o, center: objectGeometry(plan, o)?.center }));
+  const far = drop.a === nodeId ? drop.b : drop.a;
+  if (keep.a === nodeId) keep.a = far; else keep.b = far;
+  plan.walls = plan.walls.filter(w => w !== drop);
+  for (const { o, center } of openings) {
+    o.wallId = keep.id;
+    if (center) o.offset = round1(offsetOnWall(plan, keep, center));
+  }
 }
 
 // két csomópont összevonása (végpont másik pontra ejtésekor)
@@ -409,6 +438,41 @@ export function wallFacePlanes(plan) {
     }
   }
   return { xs: [...xs], ys: [...ys] };
+}
+
+// A falakból számolt alakzatok (exterior.js, rooms.js) gyorsítótárának kulcsa: 32 BITES EGÉSZ hash (FNV-1a), Math.imul-lal.
+//
+// A korábbi változat lebegőpontosan halmozott (h = h * 33 + ...), ami kb. 12
+// csomópont fölött túlnőtt a double 15-16 értékes jegyén: onnantól a KÉSŐBBI
+// csomópontok koordinátái egyszerűen elvesztek a kerekítésben. Az ujjlenyomat
+// így nem változott akkor sem, amikor a rajz igen — a fal-alak és a méretlánc
+// a régi geometriával maradt a gyorsítótárban. A tünet: a falat elhúzva és
+// elengedve a sraffozott fal a régi helyén maradt, és csak a (közvetlenül a
+// csomópontokból rajzolt) kijelölés ugrott az új helyre.
+//
+// A fal végpontjait is bele kell keverni, nem csak a vastagságát: egyébként a
+// falak ÁTKÖTÉSE (ugyanannyi csomópont és fal, más összeköttetéssel) sem
+// látszana meg.
+export function wallFingerprint(plan) {
+  let h = 2166136261;
+  const mix = v => { h = Math.imul(h ^ (v | 0), 16777619); };
+
+  mix(plan.nodes.length);
+  mix(plan.walls.length);
+
+  const idx = new Map();
+  plan.nodes.forEach((n, i) => {
+    idx.set(n.id, i);
+    mix(Math.round(n.x * 10));
+    mix(Math.round(n.y * 10));
+  });
+  for (const w of plan.walls) {
+    mix(idx.has(w.a) ? idx.get(w.a) : -1);
+    mix(idx.has(w.b) ? idx.get(w.b) : -1);
+    mix(Math.round(w.thickness * 10));
+    mix(Math.round((w.bulge || 0) * 100));
+  }
+  return h;
 }
 
 // csomópontok fokszáma (hány fal csatlakozik)

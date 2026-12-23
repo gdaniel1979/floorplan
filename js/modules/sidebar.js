@@ -114,6 +114,14 @@ function renderLevel(p, l, index, state) {
   actions.appendChild(actionBtn('▼', 'Lejjebb', () => withHistory(() => S.moveLevel(p.id, l.id, 1)), index === p.levels.length - 1));
   actions.appendChild(actionBtn('✎', 'Átnevezés', () =>
     editInPlace(name, l.name, v => withHistory(() => S.renameLevel(p.id, l.id, v)))));
+  const copyBtn = actionBtn('', 'Szint másolása a rajzával együtt', () => {
+    const copy = withHistory(() => S.duplicateLevel(p.id, l.id));
+    startRename(`.level[data-id="${copy.id}"] .name`,
+      v => withHistory(() => S.renameLevel(p.id, copy.id, v)));
+  });
+  copyBtn.classList.add('copy-level');
+  copyBtn.innerHTML = '<svg class="i"><use href="#i-copy"/></svg>';
+  actions.appendChild(copyBtn);
   actions.appendChild(actionBtn('×', 'Szint törlése', () => {
     if (p.levels.length <= 1) { alert('Az utolsó szint nem törölhető.'); return; }
     if (confirm(`Törlöd a(z) „${l.name}” szintet a rajzával együtt?`)) withHistory(() => S.deleteLevel(p.id, l.id));

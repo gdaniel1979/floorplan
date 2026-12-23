@@ -10,7 +10,7 @@
 
 import { nodeById } from './plan.js';
 import * as G from './geometry.js';
-import { getRoomTrace } from './rooms.js';
+import { getRoomTrace, isPointInTrace } from './rooms.js';
 import { objectHeight } from './objects.js';
 
 const SAMPLE_OFFSET = 5; // cm – ennyivel a fal síkján túl mintavételezünk, hogy biztosan a helyiség belsejében legyen
@@ -30,13 +30,6 @@ function sideCut(plan, wall, node, along, nSide) {
     if (d.x * nSide.x + d.y * nSide.y > 1e-3) cut = Math.max(cut, o.thickness / 2);
   }
   return cut;
-}
-
-function isPointInTrace(trace, x, y) {
-  const gx = Math.floor((x - trace.minX) / trace.cell);
-  const gy = Math.floor((y - trace.minY) / trace.cell);
-  if (gx < 0 || gy < 0 || gx >= trace.cols || gy >= trace.rows) return false;
-  return !!trace.filled[gy * trace.cols + gx];
 }
 
 // { roomId -> { floorAreaM2, grossWallAreaM2, openingsAreaM2, netWallAreaM2 } }

@@ -105,6 +105,38 @@ export function addLevel(propertyId, name = 'Új szint') {
   return level;
 }
 
+// A szint teljes rajzának önálló másolata, közvetlenül az eredeti után. Minden
+// elem új azonosítót kap: a helyiség-alakok gyorsítótára azonosító szerint
+// működik, két szint azonos id-jű helyiségei egymást írnák felül.
+export function duplicateLevel(propertyId, levelId) {
+  const p = state.properties.find(p => p.id === propertyId);
+  const i = p ? p.levels.findIndex(l => l.id === levelId) : -1;
+  if (i < 0) return null;
+
+  const names = new Set(p.levels.map(l => l.name));
+  const base = `${p.levels[i].name} másolata`;
+  let name = base;
+  for (let n = 2; names.has(name); n++) name = `${base} ${n}`;
+
+  const level = { ...structuredClone(p.levels[i]), id: newId(), name };
+  const plan = level.plan;
+  const ids = new Map();
+  for (const list of [plan.nodes, plan.walls, plan.objects, plan.rooms, plan.furniture]) {
+    for (const item of list || []) {
+      const id = newId();
+      ids.set(item.id, id);
+      item.id = id;
+    }
+  }
+  for (const w of plan.walls) { w.a = ids.get(w.a) ?? w.a; w.b = ids.get(w.b) ?? w.b; }
+  for (const o of plan.objects) o.wallId = ids.get(o.wallId) ?? o.wallId;
+
+  p.levels.splice(i + 1, 0, level);
+  state.active = { propertyId: p.id, levelId: level.id };
+  notify();
+  return level;
+}
+
 export function renameLevel(propertyId, levelId, name) {
   const p = state.properties.find(p => p.id === propertyId);
   const l = p?.levels.find(l => l.id === levelId);

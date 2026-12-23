@@ -9,10 +9,13 @@ függőség van, az is a repóba másolva (`vendor/`): a three.js a 3D nézethez
 
 - **Ingatlan szekció**: az ingatlan neve, alatta lenyíló, szabadon bővíthető /
   átnevezhető / sorrendezhető szintek (alapértelmezés: kert, földszint, emelet, szuterén).
+  Egy szint a teljes rajzával együtt másolható, pl. átalakítási változatokhoz.
 - **Falak vastagsággal** (pl. 30 cm főfal, 10 cm válaszfal); a fal körívessé görbíthető.
 - **Rajzolás**: pontról pontra kattintva, közben a pontos hossz cm-ben begépelhető;
   minden él húzással is módosítható; az élhossz cm-ben mindig látszik az élen.
   Kijelölt falnál a két oldalán lévő szabad távolság is megjelenik, és átírható.
+  Más falhoz kapcsolódó fal csak önmagára merőlegesen tolható, így a szomszédai nem
+  ferdülnek meg. Húzás közben Shift: 1 cm-es lépték, Esc: vissza az eredeti helyre.
 - **Mérés** (M): lenyomott bal gombbal húzott egyenes, elengedéskor a hossza cm-ben.
   A végpontok a falak valódi sarkaira és síkjaira tapadnak (így egy falszakasz
   belmérete pontosan lemérhető), közel vízszintes/függőleges húzásnál egyenesít;
@@ -30,11 +33,14 @@ függőség van, az is a repóba másolva (`vendor/`): a three.js a 3D nézethez
 - **Külső méretláncok**: az épület sziluettjéhez igazodó, szakaszonkénti és
   teljes-hosszú méretvonalak.
 - **Helyiségek fül**: helyiségenkénti fal-felület a nyílászárók területével csökkentve.
+  Innen törölhető az a helyiség is, amelyik fal törlése után a rajzon már nem látszik.
 - **Rétegek**: a méretezés, feliratok, bútor-kategóriák, épületelemek és segédelemek
   külön-külön ki/be kapcsolhatók. A bútor-tárgyak (szaniter, konyha, bútorok) alapból
   rejtve vannak, és maguktól bekapcsolnak, amikor a katalógusból tárgyat választasz
   elhelyezésre.
-- **Mentés**: automatikusan localStorage-ba, plusz JSON export/import fájlba.
+- **Mentés**: automatikusan localStorage-ba, plusz JSON export/import fájlba. Több lapon
+  megnyitva a lapok átveszik egymás mentését; olvashatatlan mentésnél az eredeti adat a
+  `floorplan.v1.serult` kulcs alatt megmarad.
 - **Mentés a My Life-ba**: a Mentés menüből egy kattintással a szerverre küldi az összes
   megrajzolt szintet vektoros SVG-ként (puszta alaprajz + berendezett) és a teljes ingatlant
   JSON-ként. A My Life Otthon › Alaprajz oldala ezeket mutatja, a szerver pedig minden
@@ -100,7 +106,7 @@ Megjelenítés és kezelőfelület:
 - `js/modules/sidebar.js` – Ingatlan-navigátor (fa-nézet)
 - `js/modules/rightpanel.js` – jobb oldali sáv (fülek, átméretezés, becsukás)
 - `js/modules/layers.js` – réteg-fa
-- `js/modules/viewfit.js` – rajz igazítása a vászonhoz
+- `js/modules/viewfit.js` – rajz igazítása a vászonhoz (gombbal, betöltéskor, szintváltáskor)
 - `js/modules/historybar.js` – visszavonás/ismétlés gombok + billentyűk
 - `js/modules/savemenu.js` – Mentés-menü (export/import, PDF)
 - `js/modules/pdfexport.js` – PDF-export (nyomtatási nézet, beállításokkal)

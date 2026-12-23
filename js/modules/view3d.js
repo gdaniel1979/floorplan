@@ -14,10 +14,11 @@ import * as THREE from '../../vendor/three.module.js';
 import { OrbitControls } from '../../vendor/OrbitControls.js';
 
 import { getPlan, nodeById } from './plan.js';
+import { arcPolyline } from './raster.js';
 import { getRoomTrace, DEFAULT_ROOM_HEIGHT } from './rooms.js';
 import { furnitureColor, isStair, STAIR_TREAD } from './furniture.js';
 import { ui } from './uistate.js';
-import { onChange } from './state.js';
+import { onChange, activeLevel } from './state.js';
 import { showToast } from './toast.js';
 
 const WINDOW_SILL = 90;      // cm – ablak könyöklő-magassága, ha nincs külön megadva
@@ -50,6 +51,8 @@ const CATEGORY_HEIGHT = { szaniter: 85, konyha: 90, butor: 80, epulet: 100 };
 
 let renderer, scene, camera, controls, container, model, sun, fill;
 let raf = null, needsRebuild = true;
+let dirty = true;          // kell-e új kép (álló nézetnél nem rajzolunk fölöslegesen)
+let shownLevelId = null;   // melyik szint modellje látszik
 let lowWalls = false;
 let wallOpaqueMat = null, wallFadeMat = null;
 let wallOpacity = WALL_OPACITY;
@@ -122,7 +125,7 @@ function ensureRenderer() {
 
   camera = new THREE.PerspectiveCamera(45, 1, 10, 100000);
   renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(window.devicePixelRatio || 1);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   container.appendChild(renderer.domElement);
@@ -155,13 +158,17 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  dirty = true;
 }
 
 function start() {
   if (raf) return;
+  dirty = true;
   const tick = () => {
     raf = requestAnimationFrame(tick);
-    controls.update();
+    // az update() jelzi, ha a kamera mozdult (a lecsengő forgás alatt is)
+    if (!controls.update() && !dirty) return;
+    dirty = false;
     faceCamera();
     updateWallFade();
     renderer.render(scene, camera);
@@ -195,6 +202,7 @@ function rebuild() {
 
   scene.add(model);
   planLevels = levels;
+  dirty = true;
 
   const box = new THREE.Box3().setFromObject(model);
   const center = box.getCenter(new THREE.Vector3());
@@ -213,14 +221,19 @@ function rebuild() {
   sc.near = 10; sc.far = span * 4;
   sc.updateProjectionMatrix();
 
-  // az emberke a nézet középpontja: a kamera hozzá képest áll, és vele mozog
-  placeAvatar(avatar ? avatar.position : center, levels, span);
+  // az emberke a nézet középpontja: a kamera hozzá képest áll, és vele mozog.
+  // Ugyanannál a szintnél (réteg- vagy falmagasság-kapcsolás, apró szerkesztés)
+  // a beállított nézet marad, csak új szintnél állunk be a kiinduló helyre.
+  const sameLevel = avatar && shownLevelId === activeLevel()?.id;
+  shownLevelId = activeLevel()?.id;
+  placeAvatar(sameLevel ? avatar.position : center, levels, span);
+  needsRebuild = false;
+  if (sameLevel) return;
   const dist = span * 1.4;
   camera.position.set(
     avatar.position.x + dist * 0.6, avatar.position.y + dist * 0.8, avatar.position.z + dist,
   );
   aimAtAvatar();
-  needsRebuild = false;
 }
 
 // A PADLÓSZINTEK a belmagasságokból következnek. Egy szinten belül a födém
@@ -310,6 +323,19 @@ function addWalls(plan, group, wallH, levels) {
     const len = Math.hypot(b.x - a.x, b.y - a.y);
     if (len < 1) continue;
 
+    if (w.bulge) {
+      parts = [];
+      addArcWall(group, solid, w, a, b, wallH);
+      fadeWalls.push({
+        parts,
+        normal: new THREE.Vector3(-(b.y - a.y) / len, 0, (b.x - a.x) / len),
+        point: new THREE.Vector3(a.x, 0, a.y),
+        center: new THREE.Vector3((a.x + b.x) / 2, wallH / 2, (a.y + b.y) / 2),
+        thickness: w.thickness,
+      });
+      continue;
+    }
+
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
     const t = w.thickness;
     // a csomópontokban a fal túlnyúlik vagy visszahúzódik, hogy a sarok pontosan
@@ -374,6 +400,29 @@ function addWalls(plan, group, wallH, levels) {
   }
 }
 
+// Íves fal: rövid egyenes szakaszokból, a szakaszhatárokon közös (a szomszédos
+// szakaszok közti szögfelezőn fekvő) élekkel, így sehol nem nyílik rés.
+function addArcWall(group, solid, w, a, b, wallH) {
+  const pts = arcPolyline(a, b, w.bulge, 15);
+  const half = w.thickness / 2;
+  const sides = pts.map((p, i) => {
+    const q0 = pts[Math.max(0, i - 1)], q1 = pts[Math.min(pts.length - 1, i + 1)];
+    const l = Math.hypot(q1.x - q0.x, q1.y - q0.y) || 1;
+    const n = { x: -(q1.y - q0.y) / l * half, y: (q1.x - q0.x) / l * half };
+    return [{ x: p.x + n.x, y: p.y + n.y }, { x: p.x - n.x, y: p.y - n.y }];
+  });
+  const v = (p, y) => new THREE.Vector3(p.x, y, p.y);
+  for (let i = 0; i < sides.length - 1; i++) {
+    const [p, m] = sides[i], [p2, m2] = sides[i + 1];
+    group.add(solid(quad(v(p, 0), v(p2, 0), v(p2, wallH), v(p, wallH))));
+    group.add(solid(quad(v(m, 0), v(m2, 0), v(m2, wallH), v(m, wallH))));
+    group.add(solid(quad(v(p, wallH), v(p2, wallH), v(m2, wallH), v(m, wallH))));
+  }
+  for (const [p, m] of [sides[0], sides.at(-1)]) {
+    group.add(solid(quad(v(p, 0), v(m, 0), v(m, wallH), v(p, wallH))));
+  }
+}
+
 // a fal nyílásai a fal saját u-koordinátájában, összevonva. A fal végén TÚLLÓGÓ
 // nyílás (pl. a fal utólagos rövidítése után) csak a közös részt vágja ki, az
 // átfedő nyílások pedig eggyé olvadnak — különben kétszer kapnának kávát.
@@ -431,6 +480,12 @@ function wallJoints(plan) {
   const out = new Map();   // `${wallId}|${nodeId}` -> { ext, cap }
   for (const [nodeId, walls] of byNode) {
     if (walls.length < 2) continue;
+
+    // ívhez csatlakozva a fal a csomópontig ér: az ív ott kezdődik
+    if (walls.some(w => w.bulge)) {
+      for (const w of walls) out.set(`${w.id}|${nodeId}`, { ext: 0, cap: false });
+      continue;
+    }
 
     if (walls.length === 2 && collinear(plan, walls[0], walls[1])) {
       for (const w of walls) out.set(`${w.id}|${nodeId}`, { ext: 0, cap: false });
@@ -544,6 +599,7 @@ function setWallOpacity(value) {
   wallFadeMat.opacity = wallOpacity;
   wallFadeMat.depthWrite = wallOpacity > 0.98;
   wallFadeMat.needsUpdate = true;
+  dirty = true;
 }
 
 // Melyik fal áll a kamera és az emberke KÖZÖTT?
@@ -697,6 +753,7 @@ function initAvatarDrag() {
     camera.position.x += dx;
     camera.position.z += dz;
     aimAtAvatar();
+    dirty = true;
   });
 
   const end = e => {

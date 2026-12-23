@@ -2,6 +2,7 @@
 // húzással átméretezhető szélesség (localStorage-ban megjegyezve).
 
 import { refreshViewport } from './canvas.js';
+import { renderAll } from './render.js';
 
 const WIDTH_KEY = 'floorplan.rightPanelWidth';
 const MIN_W = 200, MAX_W = 480;
@@ -56,6 +57,7 @@ function initTabs() {
     // panelt kapcsolna, látható hatás nélkül)
     setCollapsed(false);
     activateTab(btn.dataset.tab);
+    renderAll(); // a rejtett Helyiségek-lista nem frissül, csak amikor láthatóvá válik
   });
 }
 

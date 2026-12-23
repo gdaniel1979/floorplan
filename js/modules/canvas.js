@@ -86,7 +86,7 @@ export function clientToWorld(clientX, clientY) {
 // a vászon arányához illesztve), kis ráhagyással minden oldalon
 export function fitToBounds(minX, minY, maxX, maxY) {
   const w = Math.max(1, maxX - minX), h = Math.max(1, maxY - minY);
-  const margin = Math.max(w, h) * 0.08 + 40;
+  const margin = Math.max(Math.max(w, h) * 0.08 + 40, 110); // a külső méretlánc is férjen ki
   let bw = w + margin * 2, bh = h + margin * 2;
 
   const rect = svg.getBoundingClientRect();
@@ -214,7 +214,11 @@ function onWheel(e) {
   e.preventDefault();
   const rect = svg.getBoundingClientRect();
   if (!rect.width || !rect.height) return; // lásd clientToWorld megjegyzését
-  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+  // A lépték a görgetés MÉRTÉKÉT követi: egérgörgőnél fokonként kb. 15%, a
+  // tapipad sok apró eseménye viszont nem ugrik egyenként ugyanekkorát.
+  const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 100 : 1);
+  if (!px) return;
+  const factor = Math.exp(-Math.max(-120, Math.min(120, px)) * 0.0014);
   const newScale = getScale() * factor;
   // a Number.isFinite check azért kell, mert egy NaN newScale (pl. ha getScale()
   // már korábban elromlott) egyik "< MIN"/"> MAX" feltételt sem teljesítené,

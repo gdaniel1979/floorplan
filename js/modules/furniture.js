@@ -220,8 +220,18 @@ function halfExtent(item, u) {
 // lehet hézagmentesen falhoz tenni egy tárgyat.
 //
 // Csak azokat a falakat nézzük, amik mentén a tárgy tényleg ott van (a fal
-// hosszára vetítve átfedik egymást), és a legközelebbi illesztést választjuk.
+// hosszára vetítve átfedik egymást), és a legközelebbi illesztést választjuk —
+// majd egy arra MERŐLEGES falat is keresünk, hogy a tárgy a sarokba is beüljön.
 export function wallSnapPosition(plan, item, x, y, tol) {
+  const first = nearestWallSnap(plan, item, x, y, tol, null);
+  if (!first) return null;
+  const second = nearestWallSnap(plan, item, first.x, first.y, tol, first.n);
+  const p = second || first;
+  return { x: round1(p.x), y: round1(p.y) };
+}
+
+// `perpTo`: ha meg van adva, csak az erre merőleges normálisú falak jönnek szóba
+function nearestWallSnap(plan, item, x, y, tol, perpTo) {
   let best = null;
   for (const w of plan.walls) {
     if (w.bulge) continue;
@@ -232,6 +242,7 @@ export function wallSnapPosition(plan, item, x, y, tol) {
 
     const d = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
     const n = { x: -d.y, y: d.x };
+    if (perpTo && Math.abs(n.x * perpTo.x + n.y * perpTo.y) > 0.02) continue;
     const along = (x - a.x) * d.x + (y - a.y) * d.y;
     if (along < -halfExtent(item, d) || along > len + halfExtent(item, d)) continue;
 
@@ -242,7 +253,7 @@ export function wallSnapPosition(plan, item, x, y, tol) {
     if (!best || Math.abs(delta) < Math.abs(best.delta)) best = { delta, n };
   }
   if (!best) return null;
-  return { x: round1(x + best.n.x * best.delta), y: round1(y + best.n.y * best.delta) };
+  return { x: x + best.n.x * best.delta, y: y + best.n.y * best.delta, n: best.n };
 }
 
 // --- a kijelölt bútor négy oldalától a legközelebbi falig mért távolság ---

@@ -47,6 +47,13 @@ export function redo() {
   emit();
 }
 
+// a teljes állapot kívülről cserélődött le (másik böngészőlap mentése): a régi
+// lépések visszavonása annak a munkáját törölné
+export function clearHistory() {
+  undoStack.length = redoStack.length = 0;
+  emit();
+}
+
 export function canUndo() { return undoStack.length > 0; }
 export function canRedo() { return redoStack.length > 0; }
 

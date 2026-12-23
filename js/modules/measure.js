@@ -7,7 +7,7 @@
 // függőleges irányra. Shift: tapadás nélkül, pontosan a kurzorhoz.
 
 import { el, getOverlay, getScale } from './canvas.js';
-import { exteriorSilhouette, wallShapeHoles } from './exterior.js';
+import { wallShapePolygons } from './exterior.js';
 import { round1 } from './plan.js';
 import * as G from './geometry.js';
 import { ui } from './uistate.js';
@@ -15,21 +15,12 @@ import { ui } from './uistate.js';
 const SNAP_PX = 12;    // ennyi képernyő-pixelen belül tapad
 const AXIS_DEG = 4;    // ennyi foknál kisebb eltérésnél vízszintesre/függőlegesre egyenesít
 
-// a fal-alak kontúrjai: a külső sziluett + a falak által körülzárt foltok
-function outlines(plan) {
-  const polys = [];
-  const outer = exteriorSilhouette(plan);
-  if (outer) polys.push(outer);
-  for (const h of wallShapeHoles(plan)) polys.push(h);
-  return polys;
-}
-
 // a p-hez legközelebbi tapadási pont: { x, y, kind: 'corner'|'face'|'axis'|null }
 // `from`: a mérés kezdőpontja (a végpont tengelyre egyenesítéséhez)
 export function measureSnap(plan, p, from = null, free = false) {
   if (free) return { x: p.x, y: p.y, kind: null };
   const tol = SNAP_PX / getScale();
-  const polys = outlines(plan);
+  const polys = wallShapePolygons(plan);
 
   // 1. sarok: kontúr-csúcs vagy fal-csomópont
   let best = null, bestD = tol;
@@ -123,7 +114,7 @@ export function renderMeasure(overlay, s) {
     const off = 12 / s;
     const tp = { x: mid.x + n.x * off * up, y: mid.y + n.y * off * up };
     const t = el('text', {
-      x: tp.x, y: tp.y, class: 'measure-label', 'font-size': 13 / s,
+      x: tp.x, y: tp.y, class: 'measure-label', 'font-size': 13 / s, 'stroke-width': 4 / s,
       'text-anchor': 'middle', 'dominant-baseline': 'middle',
       transform: `rotate(${deg} ${tp.x} ${tp.y})`,
     });
